@@ -6,7 +6,8 @@
 3. Keep it lean: no new dependency when the standard library, SQLite or macOS can do it.
 4. Before you commit: `cargo test --release`, `cargo clippy --release`, and look at
    `cargo run --release -- --demo --shot /tmp/office.png --after 9`.
-5. Put no real thread titles in this repo. `assets/office.png` comes from `--demo`.
+5. Put no real thread titles in this repo. The pictures in `assets/readme` come from `--demo`:
+   `./pictures.sh` makes them again (it needs ffmpeg). Run it when the look of the office changes.
 6. A query must use the indexes of T3 Code: its file is large, and the program reads it each second.
    Check a changed query with `EXPLAIN QUERY PLAN` on the real file, read-only. One read takes about
    2 ms.
