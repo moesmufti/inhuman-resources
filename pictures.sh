@@ -2,6 +2,7 @@
 # Make the pictures of README.md again, from the made-up agents. Needs ffmpeg.
 set -eu
 cd "$(dirname "$0")"
+command -v ffmpeg >/dev/null || { echo "pictures.sh needs ffmpeg" >&2; exit 1; }
 cargo build --release
 bin=target/release/inhuman-resources
 out=assets/readme

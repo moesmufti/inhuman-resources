@@ -532,9 +532,9 @@ impl Office {
 
     // ── Movement ────────────────────────────────────────────────
 
-    /// Does somebody work?
+    /// Does somebody work? Not when T3 Code cannot be read: the office on the screen is old then.
     pub fn somebody_works(&self) -> bool {
-        self.workers.iter().any(|w| matches!(w.person.state, State::Working(_)))
+        self.problem.is_none() && self.workers.iter().any(|w| matches!(w.person.state, State::Working(_)))
     }
 
     /// Does something move that needs all steps on the screen? Without it, one picture in `CALM`

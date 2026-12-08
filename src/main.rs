@@ -76,7 +76,10 @@ fn main() {
                 shot = Some(value()).filter(|s| !s.is_empty());
                 shot.is_some()
             }
-            "--size" => pair(value()).filter(|&(w, h)| w > 0 && h > 0).map(|s| size = s).is_some(),
+            "--size" => pair(value())
+                .filter(|&(w, h)| (1..=8192).contains(&w) && (1..=8192).contains(&h))
+                .map(|s| size = s)
+                .is_some(),
             "--mouse" => {
                 mouse = pair(value());
                 mouse.is_some()

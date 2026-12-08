@@ -83,7 +83,7 @@ pub struct Snapshot {
 
 /// Finished threads stay this long when you do not settle them.
 const LINGER: &str = "-4 hours";
-/// The card shows two lines of a title.
+/// The card shows three lines of a title.
 const TITLE: usize = 200;
 const LIVE: &str = "('preparing', 'starting', 'running', 'waiting')";
 const ENDED: &str = "('completed', 'failed', 'cancelled', 'interrupted', 'rolled_back')";
@@ -377,7 +377,7 @@ pub fn spare_colour(id: &str) -> u32 {
 mod tests {
     use super::*;
 
-    /// The columns that the queries use, with the names that T3 Code 0.1.14 gives them.
+    /// The columns that the queries use, with the names that T3 Code 0.1.15 gives them.
     const TABLES: &str = "
         CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, default_provider TEXT,
           provider_instance_id TEXT, created_at TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);

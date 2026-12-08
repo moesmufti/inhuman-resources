@@ -6,6 +6,8 @@
 
 **Your [T3 Code](https://github.com/pingdotgg/t3code) agents have an office now. You can watch them work.**
 
+An unofficial hobby project. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
+
 A tiny native Mac app for a spare screen. Every agent thread is a person at a desk, every subagent
 is an intern on a balloon, and the one that needs you stands up and waves.
 
@@ -26,7 +28,7 @@ Mac and turns it into an office that you understand from the corner of your eye:
 - **Who needs you.** It is the only bright thing in the room.
 - **Who is done**, and if you read the result already.
 
-No labels, no dashboard, no numbers. And it is calm on purpose: nothing blinks.
+No labels, no dashboard, no charts. And it is calm on purpose: nothing blinks.
 
 ## Start in one minute
 
@@ -122,7 +124,7 @@ And it knows the date. You do not have to do anything:
 </tr>
 </table>
 
-The cat has a hat for each of them.
+The cat has a hat for most of them.
 
 ## On the lock screen
 
@@ -147,7 +149,7 @@ So you see from the sofa if somebody needs you.
   written. From `settings.json` it takes the names and colours of the accounts.
 - It takes titles, states and kinds of activity. It does not use the text of prompts, commands,
   files or answers.
-- It is light: about 18 MB of memory and less than 1% of one processor core. It paints a small
+- It is light: about 30 MB of memory and less than 1% of one processor core. It paints a small
   picture, and macOS scales it up. 12 times per second when somebody walks or a balloon comes or
   goes, 2 times per second in a calm office (4 with the mouse in the window), and never when
   nobody can see the window.
@@ -162,7 +164,7 @@ So you see from the sofa if somebody needs you.
 - `cargo run --release -- --help` shows how to make a picture without a window, for each date and
   time of day.
 - It shows the threads of this Mac only, not those of a linked T3 Code machine.
-- The state file is internal to T3 Code (made for version 0.1.14), so an update of T3 Code can
+- The state file is internal to T3 Code (made for version 0.1.15), so an update of T3 Code can
   change it. The wall of the office then shows the error, and `src/feed.rs` holds all the queries.
 - The font has Latin letters only: the card under the mouse shows no other letters of a title.
 - It is made and tested on macOS 27 with an Apple chip. It probably works from macOS 13, but
@@ -198,7 +200,9 @@ cargo clippy --release
 The idea, the people and the furniture come from
 [Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents) by Pablo De Lucca (MIT). Its people
 are based on [MetroCity](https://jik-a-4.itch.io/metrocity-free-topdown-character-pack) by JIK-A-4
-(CC0). The code here is new, except for the table of skin colours. See [LICENSE](LICENSE).
+(CC0). The code here is new, except for the table of skin colours from Pixel Agents and the
+classic 5x7 font table. See [LICENSE](LICENSE).
 
-This is a hobby project. It is not a part of T3 Code or Pixel Agents, and their makers did not
-approve it.
+This is an unofficial hobby project. It is not a part of T3 Code or Pixel Agents, and it is not
+affiliated with, endorsed by, or maintained by T3 Tools, Inc. or the makers of Pixel Agents.
+T3 Code is a trademark of T3 Tools, Inc.

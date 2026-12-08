@@ -13,8 +13,8 @@
    2 ms.
 7. When T3 Code changes its state file, fix the queries and the test tables in `src/feed.rs`, and
    the version in `README.md`.
-8. The Dock opens `/Applications/Inhuman Resources.app`. After a change: run `./app.sh`, stop the
-   program, copy the new bundle there with `ditto`, and open it again with
+8. When the program is installed in `/Applications`, do this after a change: run `./app.sh`, stop
+   the program, copy the new bundle there with `ditto`, and open it again with
    `env -i HOME="$HOME" PATH=/usr/bin:/bin open -g "/Applications/Inhuman Resources.app"`. A plain
    `open` from an agent gives the program the variables of the thread, and T3 Code stopped such a
    program some minutes after the turn.

@@ -8,6 +8,7 @@ icons="$(mktemp -d)/icon.iconset"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
 cp target/release/inhuman-resources "$app/Contents/MacOS/"
+cp LICENSE "$app/Contents/Resources/"
 for size in 16 32 128 256 512; do
   sips -z $size $size assets/icon.png --out "$icons/icon_${size}x$size.png" >/dev/null
   sips -z $((size * 2)) $((size * 2)) assets/icon.png --out "$icons/icon_${size}x$size@2x.png" >/dev/null
