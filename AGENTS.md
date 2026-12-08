@@ -1,0 +1,33 @@
+# Rules for agents in this repo
+
+1. The program only looks. It opens T3 Code's state file read-only, and it has no network code.
+   Do not add a server, a port, a hook or a write.
+2. Do not read the text of prompts, commands, files or answers. Titles, states and kinds are enough.
+3. Keep it lean: no new dependency when the standard library, SQLite or macOS can do it.
+4. Before you commit: `cargo test --release`, `cargo clippy --release`, and look at
+   `cargo run --release -- --demo --shot /tmp/office.png --after 9`.
+5. Put no real thread titles in this repo. `assets/office.png` comes from `--demo`.
+6. A query must use the indexes of T3 Code: its file is large, and the program reads it each second.
+   Check a changed query with `EXPLAIN QUERY PLAN` on the real file, read-only. One read takes about
+   2 ms.
+7. When T3 Code changes its state file, fix the queries and the test tables in `src/feed.rs`, and
+   the version in `README.md`.
+8. The Dock opens `/Applications/Inhuman Resources.app`. After a change: run `./app.sh`, stop the
+   program, copy the new bundle there with `ditto`, and open it again with
+   `env -i HOME="$HOME" PATH=/usr/bin:/bin open -g "/Applications/Inhuman Resources.app"`. A plain
+   `open` from an agent gives the program the variables of the thread, and T3 Code stopped such a
+   program some minutes after the turn.
+9. The office shows things with pictures, not with words. The only text is the card under the mouse,
+   `+N`, and an error.
+10. The office is for the corner of the eye, so it is calm. Nothing blinks, a thing that always moves
+    changes about one time per second (`Office::second`), a game without players is off, and
+    `Canvas::soften` takes the edge off all colours. Only who needs you is bright. Paint a thing that
+    never moves in `room::paint`.
+11. On the lock screen: no titles, no keys, no mouse. On the main display, which is also the only one
+    when there is one, the office goes away when somebody presses a key or clicks: nothing may hide
+    the password field from who wants to unlock the Mac. On another display it stays.
+    `lock::locked` is the safety net: when macOS says that it is open again, the office goes back to
+    its window, also when the message about that got lost. The program keeps the displays on only
+    on the lock screen and only while somebody works: it must never stop the lock of an idle Mac.
+12. `src/season.rs` decides all that depends on the date. A new feast is a date and some small art there,
+    and at most one thing in the lounge. Look at it with `--demo --shot FILE.png --date 2027-03-28`.

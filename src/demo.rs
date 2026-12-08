@@ -1,0 +1,89 @@
+//! A made-up working day, to see every situation without T3 Code.
+
+use crate::feed::{Account, Act, Intern, Person, Snapshot, State};
+
+const ACCOUNTS: [(&str, u32); 4] =
+    [("Claude Home", 0xFF2563EB), ("Claude Work", 0xFFE03B3B), ("Codex", 0xFF16A34A), ("Grok", 0xFFF59E0B)];
+
+/// The state at `t` seconds after the start.
+pub fn at(t: f32, unix: i64) -> Snapshot {
+    let intern = |n: &str, title: &str, account: usize, act, from: f32, to: f32, ok: bool| {
+        let t = t % 60.0;
+        (from..to + 5.0).contains(&t).then(|| Intern {
+            id: format!("{n}-{title}"),
+            boss: None,
+            title: title.into(),
+            account: account.to_string(),
+            act,
+            needs_you: false,
+            ended: (t >= to).then_some(ok),
+        })
+    };
+    let person = |id: &str, title: &str, account: usize, state, interns: Vec<Option<Intern>>| Person {
+        id: id.into(),
+        title: title.into(),
+        account: account.to_string(),
+        state,
+        ended: unix - 240,
+        interns: interns.into_iter().flatten().collect(),
+    };
+    use Act::*;
+    use State::*;
+    let mut helper = intern("b", "Read the old tests", 3, Files, 3.0, 40.0, true);
+    if let Some(h) = &mut helper {
+        h.boss = Some("b-Review the diff".into());
+    }
+    let crowd = (0..12).map(|i| {
+        intern(
+            "f",
+            &format!("Check page {i}"),
+            i % 4,
+            [Edit, Web, Think][i % 3],
+            i as f32 * 0.3,
+            45.0 + i as f32,
+            i != 4,
+        )
+    });
+    let late = if t % 60.0 > 30.0 { Done { unread: true } } else { Working(Write) };
+    // One that does a bit of everything.
+    let any = [Edit, Shell, Files, Tool, Clean][(t / 6.0) as usize % 5];
+    Snapshot {
+        people: vec![
+            person("ann", "Login page: fix the redirect after a timeout", 0, Working(any), vec![]),
+            person(
+                "bo",
+                "Invoice export to the new bookkeeping system",
+                1,
+                Working(Meet),
+                vec![
+                    intern("b", "Review the diff", 2, Files, 1.0, 50.0, true),
+                    intern("b", "Write the tests", 0, Edit, 2.0, 12.0, true),
+                    intern("b", "Try the old version", 1, Think, 2.5, 16.0, false),
+                    helper,
+                ],
+            ),
+            person("cy", "Stock report", 2, NeedsYou, vec![]),
+            person(
+                "di",
+                "Why is the nightly backup slow?",
+                3,
+                Working(Think),
+                vec![intern("d", "Read the logs", 3, Files, 4.0, 33.0, true)],
+            ),
+            person("ed", "Check all pages of the website", 0, Working(Meet), crowd.collect()),
+            person("flo", "Holiday planner", 1, late, vec![]),
+            person("gus", "Upgrade the database driver", 2, Working(Web), vec![]),
+            person("lou", "Move the photos to the new disk", 3, Working(Wait), vec![]),
+            person("hal", "Label printer", 0, Done { unread: true }, vec![]),
+            person("ivy", "Weekly report", 1, Done { unread: false }, vec![]),
+            person("jo", "Import of the price list", 3, Failed, vec![]),
+            person("kim", "Translate the manual", 2, Napping("15:00".into()), vec![]),
+        ],
+        accounts: ACCOUNTS
+            .iter()
+            .enumerate()
+            .map(|(i, (name, colour))| Account { id: i.to_string(), name: name.to_string(), colour: *colour })
+            .collect(),
+        problem: None,
+    }
+}

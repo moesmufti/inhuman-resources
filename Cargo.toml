@@ -1,0 +1,27 @@
+[package]
+name = "inhuman-resources"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "A pixel office that shows the agents working in T3 Code"
+license = "MIT"
+repository = "https://github.com/moesmufti/inhuman-resources"
+publish = false
+
+[dependencies]
+# No default features: link the SQLite that ships with macOS.
+rusqlite = { version = "0.43", default-features = false }
+png = "0.18"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSDictionary", "NSDistributedNotificationCenter", "NSGeometry", "NSNotification", "NSObject", "NSObjCRuntime", "NSProcessInfo", "NSRunLoop", "NSString", "NSTimer", "NSUserDefaults", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSApplication", "NSColor", "NSColorSpace", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CALayer", "CATransaction"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFData", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGColorSpace", "CGDataProvider", "CGImage"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
