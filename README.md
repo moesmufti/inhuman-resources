@@ -147,6 +147,10 @@ So you see from the sofa if somebody needs you.
   something, and each 30 seconds when it did not. It closes the file after each read. As each
   reader of such a file, SQLite marks its place in the `-shm` file next to it; nothing else is
   written. From `settings.json` it takes the names and colours of the accounts.
+- The threads of a linked machine are not in that file. But the T3 Code app keeps a copy of their
+  list for its own start, in `~/Library/Application Support/t3code-v2/IndexedDB`. The office reads
+  that copy as plain files. It does not connect to the machine, and it takes the same things:
+  titles, states, and the names and colours of the accounts.
 - It takes titles, states and kinds of activity. It does not use the text of prompts, commands,
   files or answers.
 - It is light: about 30 MB of memory and less than 1% of one processor core. It paints a small
@@ -163,22 +167,27 @@ So you see from the sofa if somebody needs you.
 - When T3 Code keeps its data in a different folder, set `T3CODE_HOME`, as for T3 Code itself.
 - `cargo run --release -- --help` shows how to make a picture without a window, for each date and
   time of day.
-- It shows the threads of this Mac only, not those of a linked T3 Code machine.
+- It also shows the threads of your linked machines, as the T3 Code app shows them. The card says
+  `on` and the name of the machine. The app must run for this. Such a person can be 10 seconds
+  late, and the monitor does not show the kind of work.
 - The state file is internal to T3 Code (made for version 0.1.15), so an update of T3 Code can
   change it. The wall of the office then shows the error, and `src/feed.rs` holds all the queries.
+  The copy of the linked machines is internal too: `src/far.rs` reads it, and shows nobody when it
+  cannot.
 - The font has Latin letters only: the card under the mouse shows no other letters of a title.
 - It is made and tested on macOS 27 with an Apple chip. It probably works from macOS 13, but
   nobody tried it there.
 
 ## Change it
 
-The program is small: about 4,500 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
+The program is small: about 5,200 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
 the rules of the house, for people and for agents.
 
 | File | Content |
 |---|---|
 | `src/main.rs` | The options, and a picture without a window |
 | `src/feed.rs` | Reads T3 Code |
+| `src/far.rs` | Reads the linked machines |
 | `src/office.rs` | Seats, walks, people, balloons, the card under the mouse |
 | `src/room.rs` | Wall, windows, desks, lounge, light |
 | `src/screen.rs` | What the monitors show |

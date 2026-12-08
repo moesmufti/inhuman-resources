@@ -2,6 +2,7 @@
 
 mod demo;
 mod draw;
+mod far;
 mod feed;
 mod lock;
 mod office;

@@ -1,0 +1,639 @@
+//! Who works on the linked machines of T3 Code.
+//!
+//! Their threads are in the state files of those machines, not on this Mac. But the T3 Code app
+//! shows them, and for a fast start it keeps a copy of each list in the store of its window
+//! (IndexedDB), at most ten seconds old. This reads that copy as plain files: no network, no
+//! lock, no write. The store is a LevelDB folder with Snappy blocks, and a large value is a file
+//! of its own. From a list it takes what `feed` takes from the state file, and from the settings
+//! of a machine the names and the colours of its accounts.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use rusqlite::{Connection, Result};
+
+use crate::feed::{self, Account, Act, Facts, Intern, LINGER, Person, TITLE};
+
+/// Name, size and time of the files of the store: they change when the app writes.
+pub type Stamp = Vec<(OsString, u64, Option<SystemTime>)>;
+/// A record of the store: its key, its place in the order of the writes, and its value when
+/// the app did not delete it.
+type Record = (Vec<u8>, u64, Option<Vec<u8>>);
+type Seen = (Vec<Person>, Vec<Account>);
+
+pub struct Far {
+    /// The folder of the T3 Code app.
+    app: PathBuf,
+    /// The id that T3 Code gave this Mac. Its own threads come from the state file.
+    here: String,
+    stamp: Stamp,
+    /// A table never changes, so one look at each is enough.
+    tables: HashMap<OsString, Vec<Record>>,
+    /// The id of a machine, and a document that the app keeps about it.
+    documents: Vec<(String, String)>,
+    made: Option<Instant>,
+    seen: Seen,
+}
+
+impl Far {
+    pub fn new(home: &Path) -> Self {
+        let user = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let here = std::fs::read_to_string(home.join("environment-id")).unwrap_or_default();
+        Self::at(user.join("Library/Application Support/t3code-v2"), here.trim())
+    }
+
+    fn at(app: PathBuf, here: &str) -> Self {
+        let (stamp, tables, documents) = Default::default();
+        Self { app, here: here.into(), stamp, tables, documents, made: None, seen: Seen::default() }
+    }
+
+    fn store(&self) -> PathBuf {
+        self.app.join("IndexedDB/t3code_app_0.indexeddb.leveldb")
+    }
+
+    pub fn stamp(&self) -> Stamp {
+        let files = std::fs::read_dir(self.store()).ok().filter(|_| !self.here.is_empty());
+        let stamp = files.into_iter().flatten().flatten().filter_map(|f| {
+            let known = Path::new(&f.file_name()).extension().is_some_and(|e| e == "ldb" || e == "log");
+            let about = f.metadata().ok().filter(|_| known)?;
+            Some((f.file_name(), about.len(), about.modified().ok()))
+        });
+        let mut stamp: Stamp = stamp.collect();
+        stamp.sort();
+        stamp
+    }
+
+    /// The people of the linked machines, and their accounts. Nobody when the T3 Code app does
+    /// not run: its copy is old then.
+    pub fn read(&mut self) -> Seen {
+        if !runs(&self.app) {
+            return Seen::default();
+        }
+        self.look()
+    }
+
+    fn look(&mut self) -> Seen {
+        let stamp = self.stamp();
+        if stamp != self.stamp {
+            self.documents = self.load(&stamp);
+            (self.stamp, self.made) = (stamp, None);
+        }
+        // Time alone changes the state too.
+        if self.made.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+            self.seen = people(&self.documents).unwrap_or_default();
+            self.made = Some(Instant::now());
+        }
+        self.seen.clone()
+    }
+
+    /// The newest documents that have the id of a different machine as their key.
+    fn load(&mut self, stamp: &Stamp) -> Vec<(String, String)> {
+        self.tables.retain(|name, _| stamp.iter().any(|s| &s.0 == name));
+        let store = self.store();
+        let mut newest: HashMap<Vec<u8>, (u64, Option<Vec<u8>>)> = HashMap::new();
+        for (name, ..) in stamp {
+            let is_log = Path::new(name).extension().is_some_and(|e| e == "log");
+            let read = || {
+                let (file, mut found) = (std::fs::read(store.join(name)).unwrap_or_default(), vec![]);
+                let keep = |key: &[u8], at: u64, value: Option<&[u8]>| {
+                    if wanted(key) {
+                        found.push((key.to_vec(), at, value.map(<[u8]>::to_vec)));
+                    }
+                };
+                match is_log {
+                    true => log(&file, keep),
+                    false => table(&file, keep).unwrap_or(()),
+                }
+                found
+            };
+            let fresh;
+            let records = match is_log {
+                true => {
+                    fresh = read();
+                    &fresh
+                }
+                false => self.tables.entry(name.clone()).or_insert_with(read),
+            };
+            for (key, at, value) in records.iter() {
+                if newest.get(key).is_none_or(|old| old.0 < *at) {
+                    newest.insert(key.clone(), (*at, value.clone()));
+                }
+            }
+        }
+        let mut documents = vec![];
+        for (key, (_, value)) in &newest {
+            let machine = wide(&key[6..], u16::from_be_bytes);
+            let Some(value) = value.as_deref().filter(|_| key[3] == 1 && machine != self.here) else { continue };
+            let files = [&key[..3], &[3], &key[4..]].concat();
+            let files = newest.get(&files).and_then(|f| f.1.as_deref());
+            documents.extend(self.document(key[1], value, files).map(|text| (machine, text)));
+        }
+        documents.sort();
+        documents
+    }
+
+    /// The text of a value. A large value is in a file: `files` names it.
+    fn document(&self, database: u8, value: &[u8], files: Option<&[u8]>) -> Option<String> {
+        let mut value = Bytes(value);
+        value.varint()?; // The version of the record.
+        if !value.0.starts_with(&[0xFF, 0x11, 1]) {
+            return string(value.0);
+        }
+        let mut files = Bytes(files?);
+        files.byte()?;
+        let number = files.varint()?;
+        let file =
+            format!("IndexedDB/t3code_app_0.indexeddb.blob/{database:x}/{:02x}/{number:04x}", number >> 8 & 0xFF);
+        string(&std::fs::read(self.app.join(file)).ok()?)
+    }
+}
+
+/// Does the T3 Code app run? While it does, it has a link with its process number in its folder.
+fn runs(app: &Path) -> bool {
+    unsafe extern "C" {
+        fn kill(process: i32, signal: i32) -> i32;
+    }
+    let link = std::fs::read_link(app.join("SingletonLock")).ok();
+    let process = link.as_ref().and_then(|l| l.to_str()?.rsplit('-').next()?.parse::<i32>().ok());
+    process.is_some_and(|p| p > 0 && unsafe { kill(p, 0) } == 0)
+}
+
+/// The key of a value (1), or of the list of its files (3), in a store that has the id of a
+/// machine as its key: 36 letters of two bytes.
+fn wanted(key: &[u8]) -> bool {
+    key.len() == 78 && key[0] == 0 && matches!(key[3], 1 | 3) && key[4..6] == [1, 36]
+}
+
+// ── The files of the store ──────────────────────────────────
+
+/// Bytes that somebody else wrote: each step can find the end.
+struct Bytes<'a>(&'a [u8]);
+
+impl<'a> Bytes<'a> {
+    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+        let (taken, rest) = self.0.split_at_checked(count)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+
+    /// A number with the low byte first.
+    fn number(&mut self, bytes: usize) -> Option<usize> {
+        Some(self.take(bytes)?.iter().rev().fold(0, |n, &b| n << 8 | b as usize))
+    }
+
+    /// A number in groups of seven bits, the low group first.
+    fn varint(&mut self) -> Option<usize> {
+        let mut n = 0;
+        for shift in (0..63).step_by(7) {
+            let b = self.byte()?;
+            n |= (b as usize & 0x7F) << shift;
+            if b < 0x80 {
+                return Some(n);
+            }
+        }
+        None
+    }
+
+    /// A length, and then that many bytes.
+    fn part(&mut self) -> Option<&'a [u8]> {
+        let length = self.varint()?;
+        self.take(length)
+    }
+}
+
+/// Snappy: a length, and then bytes as they are or copies of bytes that came before.
+fn unsnap(packed: &[u8]) -> Option<Vec<u8>> {
+    let mut b = Bytes(packed);
+    let size = b.varint().filter(|&s| s <= 1 << 28)?;
+    let mut out = Vec::with_capacity(size);
+    while !b.0.is_empty() {
+        let tag = b.byte()? as usize;
+        let (length, back) = match tag & 3 {
+            0 => {
+                let length = if tag >> 2 < 60 { tag >> 2 } else { b.number((tag >> 2) - 59)? };
+                out.extend_from_slice(b.take(length + 1)?);
+                continue;
+            }
+            1 => (4 + (tag >> 2 & 7), (tag >> 5) << 8 | b.byte()? as usize),
+            2 => ((tag >> 2) + 1, b.number(2)?),
+            _ => ((tag >> 2) + 1, b.number(4)?),
+        };
+        let from = out.len().checked_sub(back).filter(|_| back > 0 && out.len() + length <= size)?;
+        for i in from..from + length {
+            out.push(out[i]);
+        }
+    }
+    (out.len() == size).then_some(out)
+}
+
+/// The log has the newest writes: blocks of 32 KB with parts of groups of records.
+fn log(file: &[u8], mut each: impl FnMut(&[u8], u64, Option<&[u8]>)) {
+    let mut group = vec![];
+    for block in file.chunks(32768) {
+        let mut b = Bytes(block);
+        while b.take(4).is_some() {
+            let (Some(length), Some(kind)) = (b.number(2), b.byte()) else { break };
+            let Some(part) = b.take(length).filter(|_| kind != 0) else { break };
+            if kind <= 2 {
+                group.clear(); // The only part, or the first one.
+            }
+            group.extend_from_slice(part);
+            if kind == 1 || kind == 4 {
+                let mut g = Bytes(&group);
+                let (Some(first), Some(count)) = (g.number(8), g.number(4)) else { continue };
+                for at in 0..count {
+                    let (Some(kind), Some(key)) = (g.byte(), g.part()) else { break };
+                    let value = if kind == 1 { g.part() } else { None };
+                    each(key, (first + at) as u64, value);
+                }
+            }
+        }
+    }
+}
+
+/// A table has older records: blocks of records, and at the end a block that says where they are.
+fn table(file: &[u8], mut each: impl FnMut(&[u8], u64, Option<&[u8]>)) -> Option<()> {
+    let mut end = Bytes(file.get(file.len().checked_sub(48)?..)?);
+    end.varint()?;
+    end.varint()?;
+    let index = block(file, end.varint()?, end.varint()?)?;
+    records(&index, |_, place| {
+        let mut place = Bytes(place);
+        let block = block(file, place.varint()?, place.varint()?)?;
+        records(&block, |key, value| {
+            // The key ends with the place in the order of the writes, and 1 for a value.
+            let (key, end) = key.split_at_checked(key.len().checked_sub(8)?)?;
+            let end = Bytes(end).number(8)? as u64;
+            each(key, end >> 8, (end & 0xFF == 1).then_some(value));
+            Some(())
+        })
+    })
+}
+
+fn block(file: &[u8], at: usize, length: usize) -> Option<Cow<'_, [u8]>> {
+    let bytes = file.get(at..at.checked_add(length)?)?;
+    match file.get(at + length)? {
+        0 => Some(Cow::Borrowed(bytes)),
+        1 => unsnap(bytes).map(Cow::Owned),
+        _ => None,
+    }
+}
+
+/// The records of a block. A key gives only what is different from the key before it.
+fn records(block: &[u8], mut each: impl FnMut(&[u8], &[u8]) -> Option<()>) -> Option<()> {
+    let restarts = Bytes(block.get(block.len().checked_sub(4)?..)?).number(4)?;
+    let mut b = Bytes(block.get(..block.len().checked_sub(4 + restarts.checked_mul(4)?)?)?);
+    let mut key = vec![];
+    while !b.0.is_empty() {
+        let (same, new, length) = (b.varint()?, b.varint()?, b.varint()?);
+        key.truncate(same);
+        key.extend_from_slice(b.take(new)?);
+        each(&key, b.take(length)?)?;
+    }
+    Some(())
+}
+
+/// The text in a value that the window of the app wrote: some bytes of the browser, and then
+/// the kind of text, its length and its letters.
+fn string(value: &[u8]) -> Option<String> {
+    let plain;
+    let value = match value.strip_prefix(&[0xFF, 0x11, 2]) {
+        Some(packed) => {
+            plain = unsnap(packed)?;
+            &plain[..]
+        }
+        None => value,
+    };
+    let mut b = Bytes(value);
+    b.take(2)?;
+    if b.0.first() == Some(&0xFE) {
+        b.take(13)?;
+    }
+    b.take(2)?;
+    let kind = std::iter::from_fn(|| b.byte()).find(|&k| k != 0)?;
+    let letters = b.part()?;
+    match kind {
+        b'c' => Some(wide(letters, u16::from_le_bytes)),
+        b'"' => Some(letters.iter().map(|&l| l as char).collect()),
+        b'S' => Some(String::from_utf8_lossy(letters).into_owned()),
+        _ => None,
+    }
+}
+
+/// Text with two bytes per letter.
+fn wide(bytes: &[u8], letter: fn([u8; 2]) -> u16) -> String {
+    String::from_utf16_lossy(&bytes.as_chunks().0.iter().map(|&pair| letter(pair)).collect::<Vec<_>>())
+}
+
+// ── From the documents to the people ────────────────────────
+
+/// What the list of a machine says about one thread.
+struct Row {
+    id: String,
+    title: String,
+    account: String,
+    status: String,
+    intern: bool,
+    parent: Option<String>,
+    asks: bool,
+    settled: bool,
+    ended: i64,
+    unread: bool,
+    recent: bool,
+    job: bool,
+    nap: Option<String>,
+    /// How many interns work for it. The list does not always say which.
+    interns: usize,
+    /// The threads of the interns that it does name.
+    named: Vec<String>,
+    changed: String,
+}
+
+fn live(status: &str) -> bool {
+    matches!(status, "preparing" | "starting" | "running" | "waiting")
+}
+
+fn people(documents: &[(String, String)]) -> Result<Seen> {
+    let db = Connection::open_in_memory()?;
+    let mut threads = db.prepare(&format!(
+        "SELECT json_extract(t.value, '$.id'), substr(json_extract(t.value, '$.title'), 1, {TITLE}),
+                json_extract(t.value, '$.providerInstanceId'), json_extract(t.value, '$.status'),
+                coalesce(json_extract(t.value, '$.lineage.relationshipToParent') = 'subagent', 0),
+                json_extract(t.value, '$.lineage.parentThreadId'),
+                json_extract(t.value, '$.pendingRuntimeRequest.id') IS NOT NULL,
+                json_extract(t.value, '$.settledAt') IS NOT NULL,
+                coalesce(unixepoch(json_extract(t.value, '$.latestRunCompletedAt')), 0),
+                coalesce(json_extract(t.value, '$.latestRunCompletedAt')
+                  > coalesce(json_extract(t.value, '$.lastVisitedAt'), ''), 0),
+                coalesce(json_extract(t.value, '$.latestRunCompletedAt')
+                  > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{LINGER}'), 0),
+                EXISTS (SELECT 1 FROM json_each(t.value, '$.pendingBackgroundTasks') j
+                        WHERE json_extract(j.value, '$.awaited') OR json_extract(j.value, '$.kind') = 'background_task'),
+                CASE WHEN unixepoch(json_extract(t.value, '$.limitRecovery.resetAt')) > unixepoch()
+                  AND json_extract(t.value, '$.limitRecovery.runId') = json_extract(t.value, '$.latestRunId')
+                  THEN strftime('%H:%M', json_extract(t.value, '$.limitRecovery.resetAt'), 'localtime') END,
+                max(coalesce(json_extract(t.value, '$.runningSubagentCount'), 0),
+                  (SELECT count(*) FROM json_each(t.value, '$.pendingBackgroundTasks') j
+                   WHERE json_extract(j.value, '$.kind') = 'subagent')),
+                (SELECT group_concat(json_extract(j.value, '$.childThreadId'), char(31))
+                 FROM json_each(t.value, '$.pendingBackgroundTasks') j WHERE json_extract(j.value, '$.kind') = 'subagent'),
+                coalesce(json_extract(t.value, '$.updatedAt'), '')
+         FROM json_each(?1, '$.snapshot.threads') t
+         WHERE json_extract(t.value, '$.archivedAt') IS NULL AND json_extract(t.value, '$.deletedAt') IS NULL
+         ORDER BY json_extract(t.value, '$.createdAt'), 1"
+    ))?;
+    let mut settings = db.prepare(
+        "SELECT json_extract(value, '$.instanceId'),
+                coalesce(json_extract(value, '$.displayName'), json_extract(value, '$.driver'), ''),
+                json_extract(value, '$.accentColor'), coalesce(json_extract(?1, '$.config.environment.label'), '')
+         FROM json_each(?1, '$.config.providers')",
+    )?;
+    let (mut people, mut accounts): Seen = Default::default();
+    for (machine, text) in documents {
+        if !db.query_row("SELECT json_valid(?1)", [text], |r| r.get::<_, bool>(0))? {
+            continue;
+        }
+        // The id of the machine goes in front: two machines can have an account with the same id.
+        let account = |id: String| format!("{machine}/{id}");
+        let found = settings.query_map([text], |r| {
+            let (id, name, colour, label): (String, String, Option<String>, String) =
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            let colour = colour.and_then(|c| feed::hex(&c)).unwrap_or_else(|| feed::spare_colour(&id));
+            let name = if name.is_empty() { id.clone() } else { name };
+            let name = if label.is_empty() { name } else { format!("{name} on {label}") };
+            Ok(Account { id: account(id), name, colour })
+        })?;
+        accounts.extend(found.collect::<Result<Vec<_>>>()?);
+        let rows = threads.query_map([text], |r| {
+            Ok(Row {
+                id: r.get(0)?,
+                title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                account: account(r.get::<_, Option<String>>(2)?.unwrap_or_default()),
+                status: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                intern: r.get(4)?,
+                parent: r.get(5)?,
+                asks: r.get(6)?,
+                settled: r.get(7)?,
+                ended: r.get(8)?,
+                unread: r.get(9)?,
+                recent: r.get(10)?,
+                job: r.get(11)?,
+                nap: r.get(12)?,
+                interns: r.get::<_, i64>(13)?.max(0) as usize,
+                named: r
+                    .get::<_, Option<String>>(14)?
+                    .iter()
+                    .flat_map(|n| n.split('\x1F'))
+                    .map(str::to_owned)
+                    .collect(),
+                changed: r.get(15)?,
+            })
+        })?;
+        let rows = rows.collect::<Result<Vec<_>>>()?;
+        // An account that the settings do not have: its id is its name.
+        for row in &rows {
+            if !accounts.iter().any(|a| a.id == row.account) {
+                let name = &row.account[machine.len() + 1..];
+                accounts.push(Account { id: row.account.clone(), name: name.into(), colour: feed::spare_colour(name) });
+            }
+        }
+        for row in rows.iter().filter(|r| !r.intern) {
+            let mut interns = vec![];
+            team(&rows, row, None, 0, &mut interns);
+            let facts = Facts {
+                status: &row.status,
+                asked: row.asks,
+                running: live(&row.status),
+                settled: row.settled,
+                recent: row.recent,
+                unread: row.unread,
+                job: row.job,
+                in_line: row.status == "queued",
+                nap: row.nap.clone(),
+            };
+            // The list does not say what a thread does.
+            let act = if interns.is_empty() { Act::Think } else { Act::Meet };
+            if let Some(state) = feed::state(facts, &interns, || Ok(act))? {
+                let (id, title, account) = (row.id.clone(), row.title.clone(), row.account.clone());
+                people.push(Person { id, title, account, state, ended: row.ended, interns });
+            }
+        }
+    }
+    Ok((people, accounts))
+}
+
+/// The interns of `boss` that work, and their interns. The list gives their number: the ones that
+/// it names or that have a run or a question come first, and then the ones that changed last.
+fn team(rows: &[Row], boss: &Row, above: Option<&str>, deep: u8, out: &mut Vec<Intern>) {
+    let mut staff: Vec<&Row> = rows.iter().filter(|r| r.intern && r.parent.as_deref() == Some(&boss.id)).collect();
+    let busy = |r: &Row| live(&r.status) || r.asks || boss.named.contains(&r.id);
+    staff.sort_by(|a, b| (busy(b), &b.changed).cmp(&(busy(a), &a.changed)));
+    let count = staff.iter().filter(|r| busy(r)).count().max(boss.interns);
+    for row in staff.into_iter().take(count) {
+        out.push(Intern {
+            id: row.id.clone(),
+            boss: above.map(str::to_owned),
+            title: row.title.clone(),
+            account: row.account.clone(),
+            act: Act::Think,
+            needs_you: row.asks,
+            ended: None,
+        });
+        if deep < 8 {
+            team(rows, row, Some(&row.id), deep + 1, out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feed::State;
+
+    fn varint(mut n: usize) -> Vec<u8> {
+        let mut out = vec![];
+        while n >= 0x80 {
+            out.push(n as u8 | 0x80);
+            n >>= 7;
+        }
+        out.push(n as u8);
+        out
+    }
+
+    fn part(bytes: &[u8]) -> Vec<u8> {
+        [&varint(bytes.len())[..], bytes].concat()
+    }
+
+    /// A value as the window writes it: a version, the bytes of the browser, and the text.
+    fn value(text: &str) -> Vec<u8> {
+        [&[7, 0xFF, 0x15, 0xFF, 0x10, b'"'], &part(text.as_bytes())[..]].concat()
+    }
+
+    fn key(store: u8, kind: u8, machine: &str) -> Vec<u8> {
+        let name: Vec<u8> = machine.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        [&[0, 1, store, kind, 1, 36], &name[..]].concat()
+    }
+
+    /// A block without shared keys, and its end in a table.
+    fn block_of(records: &[(&[u8], &[u8])]) -> Vec<u8> {
+        let mut b = vec![];
+        for (key, value) in records {
+            b.extend([&[0][..], &varint(key.len()), &varint(value.len()), key, value].concat());
+        }
+        [&b[..], &[0; 4], &[1, 0, 0, 0], &[0; 5]].concat()
+    }
+
+    const THERE: &str = "aaaaaaaa-1111-2222-3333-444444444444";
+    const HERE: &str = "bbbbbbbb-1111-2222-3333-444444444444";
+
+    #[test]
+    fn it_reads_what_the_browser_wrote() {
+        assert_eq!(unsnap(&[12, 8, b'a', b'b', b'c', 0x15, 3]).unwrap(), b"abcabcabcabc");
+        assert_eq!(unsnap(&[12, 8, b'a', b'b', b'c', 0x15, 9]), None, "a copy from before the start");
+        assert_eq!(unsnap(&[2, 8, b'a', b'b', b'c']), None, "more than it said");
+        assert_eq!(string(&[0xFF, 0x15, 0xFF, 0x10, b'"', 2, b'h', 0xE9]).unwrap(), "hé");
+        let wide = [&[0xFF, 0x15, 0xFE][..], &[0; 12], &[0xFF, 0x10, 0, b'c', 4, b'h', 0, 0x61, 0x26]].concat();
+        assert_eq!(string(&wide).unwrap(), "h♡");
+        let packed = [&[0xFF, 0x11, 2, 8, 28][..], &[0xFF, 0x15, 0xFF, 0x10, b'"', 2, b'h', b'i']].concat();
+        assert_eq!(string(&packed).unwrap(), "hi");
+        assert_eq!(string(&[0xFF, 0x15, 0xFF, 0x10, b'"', 9, b'h']), None, "shorter than it said");
+    }
+
+    #[test]
+    fn the_newest_record_of_the_store_counts() {
+        let app = std::env::temp_dir().join(format!("inhuman-resources-far-{}", std::process::id()));
+        let mut far = Far::at(app.clone(), HERE);
+        std::fs::create_dir_all(far.store()).unwrap();
+        assert!(far.look().0.is_empty(), "an empty store");
+
+        let list = |status: &str| {
+            let thread = format!(r#"{{"id":"t","title":"Far","providerInstanceId":"codex","status":"{status}"}}"#);
+            value(&format!(r#"{{"environmentId":"{THERE}","snapshot":{{"threads":[{thread}]}}}}"#))
+        };
+        // A table: the list of the other machine, and a list with this Mac as its key.
+        let (old, mine) = ([&key(2, 1, THERE)[..], &[1, 3, 0, 0, 0, 0, 0, 0]].concat(), key(2, 1, HERE));
+        let mine = [&mine[..], &[1, 9, 0, 0, 0, 0, 0, 0]].concat();
+        let records = block_of(&[(&old, &list("running")), (&mine, &list("running"))]);
+        let place = [varint(0), varint(records.len() - 5)].concat();
+        let index = block_of(&[(b"z", &place)]);
+        let end = [varint(0), varint(0), varint(records.len()), varint(index.len() - 5)].concat();
+        let table = [&records[..], &index, &end, &vec![0; 48 - end.len()]].concat();
+        std::fs::write(far.store().join("000005.ldb"), table).unwrap();
+        let (people, _) = far.look();
+        assert_eq!(people.len(), 1, "not the list of this Mac");
+        assert_eq!((people[0].id.as_str(), &people[0].state), ("t", &State::Working(Act::Think)));
+
+        // The log: a newer list, in two parts, and the settings of that machine.
+        let settings = r##"{"config":{"environment":{"label":"box"},"providers":[{"instanceId":"codex","displayName":"Codex","accentColor":"#2563eb"}]}}"##;
+        let writes = [(key(2, 1, THERE), list("queued")), (key(4, 1, THERE), value(settings))];
+        let mut group = [&7u64.to_le_bytes()[..], &2u32.to_le_bytes()].concat();
+        for (key, value) in &writes {
+            group.extend([&[1][..], &part(key), &part(value)].concat());
+        }
+        let (first, last) = group.split_at(20);
+        let head = |part: &[u8], kind: u8| [&[0; 4][..], &(part.len() as u16).to_le_bytes(), &[kind], part].concat();
+        std::fs::write(far.store().join("000006.log"), [head(first, 2), head(last, 4)].concat()).unwrap();
+        let (people, accounts) = far.look();
+        assert_eq!(people[0].state, State::Working(Act::Wait), "the log is newer than the table");
+        assert_eq!(people[0].account, format!("{THERE}/codex"));
+        assert_eq!(
+            accounts,
+            [Account { id: people[0].account.clone(), name: "Codex on box".into(), colour: 0xFF2563EB }]
+        );
+        std::fs::remove_dir_all(app).unwrap();
+    }
+
+    #[test]
+    fn a_list_gives_people_and_interns() {
+        let thread = |id: &str, status: &str, more: &str| {
+            format!(r#"{{"id":"{id}","title":"T","status":"{status}","createdAt":"{id}"{more}}}"#)
+        };
+        let intern = |id: &str, boss: &str, at: u8, more: &str| {
+            let lineage = format!(r#""lineage":{{"relationshipToParent":"subagent","parentThreadId":"{boss}"}}"#);
+            thread(id, "idle", &format!(r#",{lineage},"updatedAt":"{at}"{more}"#))
+        };
+        let ended = |year: u16| format!(r#","latestRunCompletedAt":"{year}-01-01T00:00:00.000Z""#);
+        let threads = [
+            thread("a busy", "running", ""),
+            thread("b asked", "running", r#","pendingRuntimeRequest":{"id":"r"}"#),
+            thread("c done", "completed", &ended(2999)),
+            thread("d settled", "completed", &format!(r#"{},"settledAt":"x""#, ended(2999))),
+            thread("e old", "completed", &ended(2001)),
+            thread("f job", "idle", r#","pendingBackgroundTasks":[{"kind":"command"},{"awaited":true}]"#),
+            thread("g server", "idle", r#","pendingBackgroundTasks":[{"kind":"command"}]"#),
+            thread("h boss", "idle", r#","runningSubagentCount":2"#),
+            intern("i", "h boss", 1, ""),
+            intern("j", "h boss", 3, r#","runningSubagentCount":1"#),
+            intern("k", "h boss", 2, ""),
+            intern("l", "j", 1, ""),
+            thread("m gone", "running", r#","archivedAt":"x""#),
+            thread("n names", "idle", r#","pendingBackgroundTasks":[{"kind":"subagent","childThreadId":"o"}]"#),
+            intern("o", "n names", 1, ""),
+            intern("p", "n names", 9, ""),
+        ];
+        let list = format!(r#"{{"snapshot":{{"threads":[{}]}}}}"#, threads.join(","));
+        let (people, accounts) = people(&[("m".into(), list), ("m".into(), "not a document".into())]).unwrap();
+        let states: Vec<_> = people.iter().map(|p| (p.id.as_str(), p.state.clone())).collect();
+        let works = |act| State::Working(act);
+        let expected = [
+            ("a busy", works(Act::Think)),
+            ("b asked", State::NeedsYou),
+            ("c done", State::Done { unread: true }),
+            ("f job", works(Act::Wait)),
+            ("h boss", works(Act::Meet)),
+            ("n names", works(Act::Meet)),
+        ];
+        assert_eq!(states, expected);
+        let interns: Vec<_> = people[4].interns.iter().map(|i| (i.id.as_str(), i.boss.as_deref())).collect();
+        assert_eq!(interns, [("j", None), ("l", Some("j")), ("k", None)], "the two that changed last");
+        assert_eq!(people[5].interns.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["o"], "the one with a name");
+        assert_eq!(accounts.len(), 1);
+    }
+}

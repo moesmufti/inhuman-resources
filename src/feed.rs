@@ -1,4 +1,5 @@
-//! Who works on what: a read-only view of the state that T3 Code keeps on this Mac.
+//! Who works on what: a read-only view of the state that T3 Code keeps on this Mac. The threads
+//! of linked machines come from `far`.
 //!
 //! T3 Code has no public live feed, so this reads its SQLite file. Each read opens the file
 //! read-only, takes a few milliseconds, and closes it again: T3 Code cannot compact its file
@@ -13,6 +14,8 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::{Connection, OpenFlags, Result};
+
+use crate::far::{self, Far};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -82,9 +85,9 @@ pub struct Snapshot {
 }
 
 /// Finished threads stay this long when you do not settle them.
-const LINGER: &str = "-4 hours";
+pub const LINGER: &str = "-4 hours";
 /// The card shows three lines of a title.
-const TITLE: usize = 200;
+pub const TITLE: usize = 200;
 const LIVE: &str = "('preparing', 'starting', 'running', 'waiting')";
 const ENDED: &str = "('completed', 'failed', 'cancelled', 'interrupted', 'rolled_back')";
 
@@ -120,7 +123,8 @@ type Stamp = Option<(u64, SystemTime)>;
 pub struct Source {
     state: PathBuf,
     settings: PathBuf,
-    stamps: [Stamp; 2],
+    far: Far,
+    stamps: ([Stamp; 2], far::Stamp),
     read_at: Option<Instant>,
 }
 
@@ -129,7 +133,8 @@ impl Source {
         Self {
             state: home.join("statev2.sqlite"),
             settings: home.join("settings.json"),
-            stamps: [None; 2],
+            far: Far::new(home),
+            stamps: Default::default(),
             read_at: None,
         }
     }
@@ -139,6 +144,7 @@ impl Source {
     pub fn poll(&mut self) -> Result<Option<Snapshot>> {
         let stamps = [self.state.clone(), self.state.with_extension("sqlite-wal")]
             .map(|f| std::fs::metadata(f).and_then(|m| Ok((m.len(), m.modified()?))).ok());
+        let stamps = (stamps, self.far.stamp());
         let fresh = self.read_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30));
         if stamps == self.stamps && fresh {
             return Ok(None);
@@ -152,6 +158,9 @@ impl Source {
         // Settings that it cannot read cost the names and the colours, not the office.
         let settings = std::fs::read_to_string(&self.settings).unwrap_or_default();
         snapshot.accounts = accounts(&db, &settings).unwrap_or_default();
+        let (people, accounts) = self.far.read();
+        snapshot.people.extend(people);
+        snapshot.accounts.extend(accounts);
         (self.stamps, self.read_at) = (stamps, Some(Instant::now()));
         Ok(Some(snapshot))
     }
@@ -320,31 +329,59 @@ fn read(db: &Connection) -> Result<Snapshot> {
         let (status, running, unread): (String, bool, bool) = (r.get(3)?, r.get(4)?, r.get(6)?);
         let (settled, recent, job): (bool, bool, bool) = (r.get(7)?, r.get(8)?, r.get(9)?);
         let (nap, in_line): (Option<String>, bool) = (r.get(10)?, r.get(11)?);
-        let asked = asks.contains(&id) && (running || !settled);
-        let state = if asked || interns.iter().any(|i| i.needs_you) {
-            State::NeedsYou
-        } else if running {
-            State::Working(activity(&id)?)
-        } else if interns.iter().any(|i| i.ended.is_none()) {
-            State::Working(Act::Meet)
-        } else if job {
-            State::Working(Act::Wait)
-        } else if let Some(until) = nap.filter(|_| !settled) {
-            State::Napping(until)
-        } else if in_line {
-            State::Working(Act::Wait)
-        } else if settled || !recent {
-            continue;
-        } else {
-            match status.as_str() {
-                "completed" => State::Done { unread },
-                "failed" => State::Failed,
-                _ => continue, // You stopped it: no need to tell you.
-            }
-        };
-        people.push(Person { id, title: r.get(1)?, account: r.get(2)?, state, ended: r.get(5)?, interns });
+        let asked = asks.contains(&id);
+        let facts = Facts { status: &status, asked, running, settled, recent, unread, job, in_line, nap };
+        if let Some(state) = state(facts, &interns, || activity(&id))? {
+            people.push(Person { id, title: r.get(1)?, account: r.get(2)?, state, ended: r.get(5)?, interns });
+        }
     }
     Ok(Snapshot { people, ..Default::default() })
+}
+
+/// What T3 Code says about a thread, on this Mac or on a linked machine.
+pub struct Facts<'a> {
+    /// How its last run ended.
+    pub status: &'a str,
+    /// It has a question for you.
+    pub asked: bool,
+    pub running: bool,
+    pub settled: bool,
+    /// Its last run ended a short time ago.
+    pub recent: bool,
+    pub unread: bool,
+    /// It waits for a background job.
+    pub job: bool,
+    /// It has a message in the queue.
+    pub in_line: bool,
+    /// Its account hit the usage limit, until this time.
+    pub nap: Option<String>,
+}
+
+/// The state of a thread, or none when it has no place in the office. `act` says what a running
+/// thread does.
+pub fn state(facts: Facts, interns: &[Intern], act: impl FnOnce() -> Result<Act>) -> Result<Option<State>> {
+    let Facts { status, asked, running, settled, recent, unread, job, in_line, nap } = facts;
+    Ok(Some(if (asked && (running || !settled)) || interns.iter().any(|i| i.needs_you) {
+        State::NeedsYou
+    } else if running {
+        State::Working(act()?)
+    } else if interns.iter().any(|i| i.ended.is_none()) {
+        State::Working(Act::Meet)
+    } else if job {
+        State::Working(Act::Wait)
+    } else if let Some(until) = nap.filter(|_| !settled) {
+        State::Napping(until)
+    } else if in_line {
+        State::Working(Act::Wait)
+    } else if settled || !recent {
+        return Ok(None);
+    } else {
+        match status {
+            "completed" => State::Done { unread },
+            "failed" => State::Failed,
+            _ => return Ok(None), // You stopped it: no need to tell you.
+        }
+    }))
 }
 
 /// Names and colours of the accounts, as set in T3 Code. Nothing else in its settings is used.
@@ -362,7 +399,7 @@ fn accounts(db: &Connection, settings: &str) -> Result<Vec<Account>> {
     .collect()
 }
 
-fn hex(s: &str) -> Option<u32> {
+pub fn hex(s: &str) -> Option<u32> {
     let digits = s.strip_prefix('#').filter(|d| d.len() == 6)?;
     u32::from_str_radix(digits, 16).ok().map(|c| 0xFF000000 | c)
 }

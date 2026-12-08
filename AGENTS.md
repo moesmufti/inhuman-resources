@@ -1,7 +1,8 @@
 # Rules for agents in this repo
 
 1. The program only looks. It opens T3 Code's state file read-only, and it has no network code.
-   Do not add a server, a port, a hook or a write.
+   Do not add a server, a port, a hook or a write. For the linked machines it reads the copy
+   that the T3 Code app keeps on this Mac, as plain files (`src/far.rs`).
 2. Do not read the text of prompts, commands, files or answers. Titles, states and kinds are enough.
 3. Keep it lean: no new dependency when the standard library, SQLite or macOS can do it.
 4. Before you commit: `cargo test --release`, `cargo clippy --release`, and look at
@@ -12,7 +13,7 @@
    Check a changed query with `EXPLAIN QUERY PLAN` on the real file, read-only. One read takes about
    2 ms.
 7. When T3 Code changes its state file, fix the queries and the test tables in `src/feed.rs`, and
-   the version in `README.md`.
+   the version in `README.md`. When it changes the copy of the linked machines, fix `src/far.rs`.
 8. When the program is installed in `/Applications`, do this after a change: run `./app.sh`, stop
    the program, copy the new bundle there with `ditto`, and open it again with
    `env -i HOME="$HOME" PATH=/usr/bin:/bin open -g "/Applications/Inhuman Resources.app"`. A plain
