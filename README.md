@@ -64,7 +64,7 @@ Put the mouse on somebody to see the title, the account and what it does.
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/interns.png" width="170" alt=""></td>
-<td><b>Works.</b> One person per thread, and the shirt has the colour of its account in T3 Code. The monitor shows the kind of work: a terminal, an editor, files, a web page, a chat with you, a tool, a video call with the interns, a disk cleaner when it makes its context smaller, a screen saver when it thinks, and Pong when it waits. <b>Interns</b> are subagents: each one floats on a balloon in the colour of its account, tied to its boss. An intern can have interns.</td>
+<td><b>Works.</b> One person per thread, and the shirt has the colour of its account in T3 Code. The monitor shows the kind of work: a terminal, an editor, files, a web page, a chat with you, a tool, a video call with the interns, a disk cleaner when it makes its context smaller, a screen saver when it thinks, and Pong when it waits. <b>Interns</b> are subagents: each one floats on a balloon in the colour of its account, tied to its boss. An intern can have interns: the agents of a workflow are tied to the workflow.</td>
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/crowd.png" width="170" alt=""></td>

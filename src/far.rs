@@ -364,7 +364,9 @@ fn people(documents: &[(String, String)]) -> Result<Seen> {
     let db = Connection::open_in_memory()?;
     let mut threads = db.prepare(&format!(
         "SELECT json_extract(t.value, '$.id'), substr(json_extract(t.value, '$.title'), 1, {TITLE}),
-                json_extract(t.value, '$.providerInstanceId'), json_extract(t.value, '$.status'),
+                json_extract(t.value, '$.providerInstanceId'),
+                -- An intern that the provider started has no run, so its status stays idle.
+                coalesce(json_extract(t.value, '$.activityRunStatus'), json_extract(t.value, '$.status')),
                 coalesce(json_extract(t.value, '$.lineage.relationshipToParent') = 'subagent', 0),
                 json_extract(t.value, '$.lineage.parentThreadId'),
                 json_extract(t.value, '$.pendingRuntimeRequest.id') IS NOT NULL,
@@ -469,11 +471,12 @@ fn people(documents: &[(String, String)]) -> Result<Seen> {
     Ok((people, accounts))
 }
 
-/// The interns of `boss` that work, and their interns. The list gives their number: the ones that
-/// it names or that have a run or a question come first, and then the ones that changed last.
+/// The interns of `boss` that work, and their interns. The list gives their number, but not for a
+/// workflow: the ones that it names, or that have work, a question or interns, come first, and then
+/// the ones that changed last.
 fn team(rows: &[Row], boss: &Row, above: Option<&str>, deep: u8, out: &mut Vec<Intern>) {
     let mut staff: Vec<&Row> = rows.iter().filter(|r| r.intern && r.parent.as_deref() == Some(&boss.id)).collect();
-    let busy = |r: &Row| live(&r.status) || r.asks || boss.named.contains(&r.id);
+    let busy = |r: &Row| live(&r.status) || r.asks || r.interns > 0 || boss.named.contains(&r.id);
     staff.sort_by(|a, b| (busy(b), &b.changed).cmp(&(busy(a), &a.changed)));
     let count = staff.iter().filter(|r| busy(r)).count().max(boss.interns);
     for row in staff.into_iter().take(count) {
@@ -617,6 +620,14 @@ mod tests {
             thread("n names", "idle", r#","pendingBackgroundTasks":[{"kind":"subagent","childThreadId":"o"}]"#),
             intern("o", "n names", 1, ""),
             intern("p", "n names", 9, ""),
+            // A workflow: T3 Code counts it as one intern, and says nothing about the number of its agents.
+            thread("q flow", "completed", r#","runningSubagentCount":1"#),
+            intern("r", "q flow", 1, r#","activityRunStatus":"running""#),
+            intern("s", "r", 1, r#","activityRunStatus":"running""#),
+            intern("t", "r", 2, r#","activityRunStatus":"starting""#),
+            intern("u", "r", 9, ""),
+            // The new message is in the queue, but the run before it still works.
+            thread("v queue", "queued", r#","activityRunStatus":"running""#),
         ];
         let list = format!(r#"{{"snapshot":{{"threads":[{}]}}}}"#, threads.join(","));
         let (people, accounts) = people(&[("m".into(), list), ("m".into(), "not a document".into())]).unwrap();
@@ -629,11 +640,15 @@ mod tests {
             ("f job", works(Act::Wait)),
             ("h boss", works(Act::Meet)),
             ("n names", works(Act::Meet)),
+            ("q flow", works(Act::Meet)),
+            ("v queue", works(Act::Think)),
         ];
         assert_eq!(states, expected);
         let interns: Vec<_> = people[4].interns.iter().map(|i| (i.id.as_str(), i.boss.as_deref())).collect();
         assert_eq!(interns, [("j", None), ("l", Some("j")), ("k", None)], "the two that changed last");
         assert_eq!(people[5].interns.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["o"], "the one with a name");
+        let agents: Vec<_> = people[6].interns.iter().map(|i| (i.id.as_str(), i.boss.as_deref())).collect();
+        assert_eq!(agents, [("r", None), ("t", Some("r")), ("s", Some("r"))], "a workflow, and not who is done");
         assert_eq!(accounts.len(), 1);
     }
 }
