@@ -23,7 +23,7 @@ part() { ffmpeg -loglevel error -y -i "$tmp/$2.png" -vf "crop=$3" "$out/$1.png";
 # The film: 12 seconds of a day in June.
 i=0
 while [ $i -lt 96 ]; do
-  after=$(echo "27 + $i / 8" | bc -l)
+  after=$(awk -v i="$i" 'BEGIN { print 27 + i / 8 }')
   "$bin" --demo --shot "$tmp/film$(printf %03d $i).png" --size 1600x900 --after "$after" --date 2026-06-10 --clock 14:30
   i=$((i + 1))
 done
@@ -49,15 +49,15 @@ for name in day dusk night spring easter kingsday halloween winter christmas new
 done
 
 # Who is who.
-shot card --date 2026-06-10 --clock 14:30 --mouse 1030x270
-part card card 760:330:660:15
-part needs-you day 250:225:175:125
-part interns day 330:320:860:25
-part crowd day 420:300:120:340
-part done day 190:170:130:725
-part failed day 150:190:435:695
-part nap day 170:170:600:725
-part break day 200:215:870:680
-part cat day 170:130:180:590
+shot card --date 2026-06-10 --clock 14:30 --mouse 726x312
+part card card 680:365:430:30
+part needs-you day 235:210:100:175
+part interns day 310:275:555:115
+part crowd day 300:330:60:382
+part done day 162:142:94:758
+part failed day 136:150:322:750
+part nap day 152:144:448:756
+part break day 180:164:654:736
+part cat day 142:81:114:690
 rm -r "$tmp"
 ls -l "$out"

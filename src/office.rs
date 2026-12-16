@@ -12,7 +12,9 @@ use crate::season::Season;
 pub const CORRIDOR: i32 = 30;
 const CELL_W: i32 = 84;
 const CELL_H: i32 = 78;
-/// Above the first row: the balloons of a large team go higher than one row.
+const BALLOONS: usize = 6;
+const TIER: i32 = 30;
+/// Space above the first row.
 const TOP: i32 = 8;
 /// The cat has its own lane, between the desks and the lounge.
 const LANE: i32 = 14;
@@ -21,6 +23,7 @@ const SOFA_H: i32 = 46;
 
 pub const STEPS_PER_SECOND: u64 = 12;
 /// The steps between two pictures of a calm office.
+#[cfg(target_os = "macos")]
 pub const CALM: u64 = 6;
 
 const AMBER: Rgb = 0xFFFFC02E;
@@ -75,35 +78,67 @@ pub enum Spot {
     Door,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Need {
+    desks: i32,
+    sofas: i32,
+    team: usize,
+}
+
+impl Need {
+    fn height(self) -> i32 {
+        // Leave the first tier over the monitor, and room for the swing of the strings.
+        if self.team <= 4 { CELL_H } else { 86 + ((self.team - 1) / BALLOONS) as i32 * TIER }
+    }
+}
+
 impl Plan {
-    /// The plan with the largest pixels that has enough desks. The sofas get the rows that remain.
-    pub fn fit((screen_w, screen_h): (i32, i32), (desks, sofas): (i32, i32)) -> Self {
-        let plan = |zoom: i32| {
-            let (w, h) = ((screen_w + zoom - 1) / zoom, (screen_h + zoom - 1) / zoom);
-            let cols = ((w - CORRIDOR) / CELL_W).max(1);
-            let lounge_cols = ((w - CORRIDOR) / SOFA_W).max(1);
-            let most = ((h - TOP - LANE - SOFA_H) / CELL_H).max(1);
-            let lounge = |rows: i32| ((h - TOP - LANE - rows * CELL_H) / SOFA_H).max(1);
-            // The lounge is more fun than a row of empty desks. Keep some free desks, or the next
-            // thread takes the row back: fewer when people have no place in the lounge.
-            let spare = |rows: i32| if lounge(rows) * lounge_cols < sofas { 1 } else { 2 };
-            let mut rows = most;
-            while rows > 1 && (rows - 1) * cols >= (desks + spare(rows)).max(4) {
-                rows -= 1;
+    /// Use the largest whole pixels that fit both the desks and the lounge.
+    fn fit((width, height): (i32, i32), need: Need) -> Self {
+        let cell_h = need.height();
+        let plan = |zoom: i32, w: i32, h: i32| {
+            let cols = (w - CORRIDOR) / CELL_W;
+            let lounge_cols = (w - CORRIDOR) / SOFA_W;
+            if cols < 2 {
+                return None;
+            }
+            let rows_for = |n: i32| (n.max(4) + cols - 1) / cols;
+            let lounge = |rows: i32| (h - TOP - LANE - rows * cell_h) / SOFA_H;
+            let mut rows = rows_for(need.desks);
+            if lounge(rows) * lounge_cols < need.sofas.max(1) {
+                return None;
+            }
+            // Keep spare desks only if nobody loses a place in the lounge.
+            for spare in [2, 1] {
+                let more = rows_for(need.desks + spare);
+                if lounge(more) * lounge_cols >= need.sofas.max(1) {
+                    rows = more;
+                    break;
+                }
             }
             let lounge_rows = lounge(rows);
-            let spare = (h - TOP - LANE - rows * CELL_H - lounge_rows * SOFA_H).max(0);
-            let row_h = CELL_H + (spare / (rows + 1)).min(24);
-            let sofa_h = SOFA_H + ((spare - rows * (row_h - CELL_H)) / lounge_rows).min(16);
+            let spare = h - TOP - LANE - rows * cell_h - lounge_rows * SOFA_H;
+            let row_h = cell_h + (spare / (rows + 1)).min(24);
+            let sofa_h = SOFA_H + ((spare - rows * (row_h - cell_h)) / lounge_rows).min(16);
             let (cell_w, sofa_w) = ((w - CORRIDOR) / cols, (w - CORRIDOR) / lounge_cols);
             let lounge_y = TOP + rows * row_h + LANE;
-            Self { zoom, w, h, cols, rows, cell_w, row_h, lounge_y, lounge_cols, lounge_rows, sofa_w, sofa_h }
+            Some(Self { zoom, w, h, cols, rows, cell_w, row_h, lounge_y, lounge_cols, lounge_rows, sofa_w, sofa_h })
         };
-        let roomy = |p: &Self| {
-            let fits = p.w >= CORRIDOR + 2 * CELL_W && p.h >= TOP + CELL_H + LANE + SOFA_H;
-            fits && p.desks() >= desks.max(4)
-        };
-        (1..=16).rev().map(plan).find(roomy).unwrap_or_else(|| plan(1))
+        for z in (1..=16).rev() {
+            if let Some(p) = plan(z, (width + z - 1) / z, (height + z - 1) / z) {
+                return p;
+            }
+        }
+        // Even at 1:1 the window is too small. Draw a larger office and scale it down.
+        let mut w = width.max(CORRIDOR + 2 * CELL_W);
+        let mut h = height.max(TOP + cell_h + LANE + SOFA_H);
+        loop {
+            if let Some(p) = plan(1, w, h) {
+                return p;
+            }
+            w += w / 8;
+            h += h / 8;
+        }
     }
 
     pub fn desks(&self) -> i32 {
@@ -244,17 +279,39 @@ impl Plan {
         path
     }
 
-    /// Where a team of interns floats above who looks this way, from left to right. At a monitor
-    /// that you can see they float beside it, and then above it. A large team does not fit.
+    /// The first balloons can hang beside a monitor. Keep larger teams in tiers above the desk.
     fn air(&self, view: i32, team: usize) -> Vec<(f32, f32)> {
-        let low = if view == 1 { &[(21, 36), (-21, 36), (35, 42), (-35, 42)][..] } else { &[] };
-        let above = team.saturating_sub(low.len()).min(((self.cell_w - 6) / 11).max(1) as usize) as i32;
-        let gap = ((self.cell_w - 8) / above.max(1)).min(16);
-        let up = |n: i32| if view == 1 { 62 } else { 43 + n % 2 * 7 };
-        let high = (0..above).map(|n| ((2 * n + 1 - above) * gap / 2, up(n)));
-        let mut all: Vec<(i32, i32)> = low.iter().copied().take(team).chain(high).collect();
-        all.sort_unstable();
-        all.into_iter().map(|(x, up)| (x as f32, up as f32)).collect()
+        if view == 1 && team <= 4 {
+            let mut low = vec![(21.0, 36.0), (-21.0, 36.0), (35.0, 42.0), (-35.0, 42.0)];
+            low.truncate(team);
+            low.sort_by(|a, b| f32::total_cmp(&a.0, &b.0));
+            return low;
+        }
+        let mut places = Vec::with_capacity(team);
+        let mut left = team;
+        let tiers = team.div_ceil(BALLOONS);
+        for tier in 0..tiers {
+            let n = left.div_ceil(tiers - tier) as i32;
+            let gap = ((self.cell_w - 4) / n).min(17);
+            let up = match view {
+                1 => 58,
+                2 | 3 => 48,
+                _ => 43,
+            };
+            for i in 0..n {
+                let dx = (2 * i + 1 - n) * gap / 2;
+                let rise = if view == 1 {
+                    0
+                } else if team <= BALLOONS {
+                    i % 2 * 4
+                } else {
+                    2
+                };
+                places.push((dx as f32, (up + rise + tier as i32 * TIER) as f32));
+            }
+            left -= n as usize;
+        }
+        places
     }
 }
 
@@ -269,7 +326,7 @@ struct Worker {
     /// 0 front, 1 back, 2 right, 3 left.
     view: i32,
     path: VecDeque<(f32, f32)>,
-    /// None when there is no room for this person.
+    /// None until seated.
     spot: Option<Spot>,
     floats: Vec<Float>,
     papers: i32,
@@ -306,14 +363,6 @@ impl Worker {
     /// Sits at the desk?
     fn works(&self) -> bool {
         self.at_desk() && self.path.is_empty()
-    }
-
-    /// The floating interns that fit, and how many do not.
-    fn crew(&self, plan: &Plan) -> (Vec<&Float>, usize) {
-        let (mut team, room) = (team(self), plan.air(self.view_at_rest(), usize::MAX).len());
-        let more = team.len().saturating_sub(room);
-        team.truncate(room);
-        (team, more)
     }
 
     /// While it walks, the balloons go above it.
@@ -356,7 +405,7 @@ impl Office {
     pub fn new() -> Self {
         Self {
             workers: vec![],
-            plan: Plan::fit((1, 1), (0, 0)),
+            plan: Plan::fit((1, 1), Need::default()),
             screen: (0, 0),
             roomy_for: 0.0,
             room: Canvas::new(1, 1),
@@ -453,22 +502,15 @@ impl Office {
     }
 
     /// Give everybody a place: a desk to work, a sofa to rest. Who has a place keeps it.
-    /// When there are too few, the people that you must see come first.
     fn seat_all(&mut self) {
-        let (desks, sofas) = self.need();
-        let crowded = desks > self.plan.desks();
-        if self.screen.0 > 0 && (crowded || sofas > self.plan.sofas()) {
-            let mut other = Plan::fit(self.screen, (desks, sofas));
-            if !crowded || other.sofas() < sofas {
-                // A change for the lounge must leave a free desk, or the next thread undoes it.
-                let more = Plan::fit(self.screen, (desks + 1, sofas));
-                if !crowded || more.sofas() > other.sofas() {
-                    other = more;
-                }
+        let need = self.need();
+        if need.desks > self.plan.desks() || need.sofas > self.plan.sofas() || need.height() > self.plan.row_h {
+            // When a person changes rooms, keep a place for the way back.
+            let mut next = need;
+            if need.sofas > self.plan.sofas() {
+                next.desks += 1;
             }
-            if other != self.plan && (crowded || other.sofas() > self.plan.sofas()) {
-                self.build(other);
-            }
+            self.build(Plan::fit(self.screen, next));
         }
         let plan = &self.plan;
         for desk in [true, false] {
@@ -480,11 +522,6 @@ impl Office {
                 let urgent = matches!(w.person.state, State::NeedsYou | State::Failed | State::Done { unread: true });
                 (!urgent, if desk { !w.at_desk() as i64 } else { -w.person.ended })
             });
-            for w in group.iter_mut().skip(seats) {
-                (w.x, w.y) = plan.at(Spot::Door);
-                (w.spot, w.path) = (None, VecDeque::new());
-            }
-            group.truncate(seats);
             let mut free: Vec<Spot> = (0..seats).map(place).collect();
             let (sits, standing): (Vec<_>, Vec<_>) =
                 group.into_iter().partition(|w| w.spot.is_some_and(|s| free.contains(&s)));
@@ -528,11 +565,18 @@ impl Office {
         }
     }
 
-    /// How many desks and sofas the people need.
-    fn need(&self) -> (i32, i32) {
-        let here = self.workers.iter().filter(|w| !w.leaves());
-        let (work, rest): (Vec<_>, Vec<_>) = here.partition(|w| wants_desk(&w.person.state));
-        (work.len() as i32, rest.len() as i32)
+    /// Active interns always have a boss at a desk.
+    fn need(&self) -> Need {
+        let mut need = Need::default();
+        for w in self.workers.iter().filter(|w| !w.leaves()) {
+            if wants_desk(&w.person.state) {
+                need.desks += 1;
+                need.team = need.team.max(w.floats.iter().filter(|f| f.end.is_none()).count());
+            } else {
+                need.sofas += 1;
+            }
+        }
+        need
     }
 
     fn build(&mut self, plan: Plan) {
@@ -545,12 +589,14 @@ impl Office {
     // ── Movement ────────────────────────────────────────────────
 
     /// Does somebody work? Not when T3 Code cannot be read: the office on the screen is old then.
+    #[cfg(target_os = "macos")]
     pub fn somebody_works(&self) -> bool {
         self.problem.is_none() && self.workers.iter().any(|w| matches!(w.person.state, State::Working(_)))
     }
 
     /// Does something move that needs all steps on the screen? Without it, one picture in `CALM`
     /// steps looks the same: the clocks of all other things change at most once in that time.
+    #[cfg(any(target_os = "macos", test))]
     pub fn lively(&self) -> bool {
         let moves = |f: &Float| f.end.is_some() || f.age < 1.0 || f.vx.abs() + f.vy.abs() > 8.0;
         let busy = |w: &Worker| !w.path.is_empty() || w.party.is_some() || w.floats.iter().any(moves);
@@ -563,9 +609,9 @@ impl Office {
         self.steps += 1;
         self.time = self.steps as f64 / STEPS_PER_SECOND as f64;
         // Use larger pixels again, but only with a free desk and when the office is calm for a while.
-        let (desks, sofas) = self.need();
-        let better = Plan::fit(self.screen, (desks + 1, sofas));
-        let fits = better.zoom > self.plan.zoom && better.sofas() >= sofas.min(self.plan.sofas());
+        let need = self.need();
+        let better = Plan::fit(self.screen, Need { desks: need.desks + 1, sofas: need.sofas + 1, ..need });
+        let fits = better.zoom > self.plan.zoom || (better.zoom == self.plan.zoom && better.w < self.plan.w);
         self.roomy_for = if fits { self.roomy_for + dt } else { 0.0 };
         if self.roomy_for > 60.0 {
             self.build(better);
@@ -659,6 +705,27 @@ impl Office {
             self.paint_mood(c, w);
         }
         self.paint_notes(c, unix);
+        let (w, h) = self.screen;
+        if w > 0 && (c.w > w || c.h > h) {
+            // Downsample in place. Every source pixel is at or after its destination.
+            for y in 0..h {
+                for x in 0..w {
+                    let (sx, sy) = self.art_pixel(x, y);
+                    c.px[(y * w + x) as usize] = c.px[(sy * c.w + sx) as usize];
+                }
+            }
+            (c.w, c.h) = (w, h);
+            c.px.truncate((w * h) as usize);
+        }
+    }
+
+    fn art_pixel(&self, x: i32, y: i32) -> (i32, i32) {
+        let (w, h) = self.screen;
+        if w > 0 && (self.plan.w > w || self.plan.h > h) {
+            (x * self.plan.w / w, y * self.plan.h / h)
+        } else {
+            (x / self.plan.zoom, y / self.plan.zoom)
+        }
     }
 
     /// The clock of everything that always moves. One half of the seeds steps half a second later, so
@@ -698,7 +765,7 @@ impl Office {
     fn paint_person(&self, c: &mut Canvas, w: &Worker) {
         let seed = hash(&w.person.id);
         // The strings go behind the head.
-        for f in w.crew(&self.plan).0 {
+        for f in w.floats.iter().filter(|f| f.end.is_none()) {
             let from = boss_of(f, w).map_or(w.hand(f.x), |b| (b.x, b.y + 1.0));
             c.string(from, (f.x, f.y), 3.0, 0x78E8E4D4);
         }
@@ -906,18 +973,9 @@ impl Office {
     }
 
     fn paint_floats(&self, c: &mut Canvas, w: &Worker) {
-        let (crew, more) = w.crew(&self.plan);
-        for f in crew.into_iter().chain(w.floats.iter().filter(|f| f.end.is_some())) {
+        for f in &w.floats {
             self.paint_float(c, w, f);
         }
-        if more > 0 {
-            self.tag(c, &format!("+{more}"), w.x as i32 + self.plan.cell_w / 2, w.y as i32 - 66);
-        }
-    }
-
-    fn tag(&self, c: &mut Canvas, s: &str, x: i32, y: i32) {
-        c.pill(x - text_w(s) / 2 - 3, y, text_w(s) + 6, 11, INK);
-        c.text(s, x - text_w(s) / 2, y + 2, AMBER);
     }
 
     fn paint_float(&self, c: &mut Canvas, w: &Worker, f: &Float) {
@@ -979,23 +1037,19 @@ impl Office {
         }
     }
 
-    /// The only words: who is under the mouse, how many do not fit, and what is wrong.
+    /// The only words: who is under the mouse, and what is wrong.
     fn paint_notes(&self, c: &mut Canvas, unix: i64) {
-        let outside = self.workers.iter().filter(|w| w.spot.is_none()).count();
-        if outside > 0 {
-            self.tag(c, &format!("+{}", outside.min(99)), CORRIDOR / 2, self.plan.floor() - 17);
-        }
         if let Some(p) = &self.problem {
             let s = cut(p, c.w - 20, false);
             c.pill(c.w / 2 - text_w(&s) / 2 - 5, 8, text_w(&s) + 10, 13, INK);
             c.text(&s, c.w / 2 - text_w(&s) / 2, 11, RED);
         }
-        let Some((x, y)) = self.mouse.map(|(x, y)| (x / self.plan.zoom, y / self.plan.zoom)) else { return };
+        let Some((x, y)) = self.mouse.map(|(x, y)| self.art_pixel(x, y)) else { return };
         let over = |cx: f32, cy: f32, (side, up, down): (i32, i32, i32)| {
             (x - cx as i32).abs() <= side && (cy as i32 - up..=cy as i32 + down).contains(&y)
         };
         let here = || self.workers.iter().filter(|w| w.spot.is_some());
-        if let Some(f) = here().flat_map(|w| w.crew(&self.plan).0).find(|f| over(f.x, f.y, (7, 22, 5))) {
+        if let Some(f) = here().flat_map(|w| &w.floats).find(|f| f.end.is_none() && over(f.x, f.y, (6, 22, 5))) {
             let note = if f.intern.needs_you { "Needs you" } else { doing(f.intern.act) };
             return self.card(
                 c,
@@ -1301,6 +1355,48 @@ mod tests {
     }
 
     #[test]
+    fn every_intern_has_a_balloon_and_a_card() {
+        let mut o = Office::new();
+        o.resize(1600, 900);
+        o.update(news(
+            (0..8)
+                .map(|i| {
+                    let crew = (0..30)
+                        .map(|j| {
+                            let mut f = intern(&format!("{i}-{j}"), None, None);
+                            f.title = f.id.clone();
+                            f
+                        })
+                        .collect();
+                    person(&i.to_string(), WORK, crew)
+                })
+                .collect(),
+        ));
+        for _ in 0..5 * STEPS_PER_SECOND {
+            o.tick();
+        }
+        let mut c = Canvas::new(1, 1);
+        o.paint(&mut c, 0);
+        let mut points = vec![];
+        for w in &o.workers {
+            assert_eq!(w.floats.len(), 30);
+            for f in &w.floats {
+                let (x, y) = (f.x.round() as i32, f.y.round() as i32);
+                assert!((5..c.w - 5).contains(&x) && (21..c.h - 5).contains(&y));
+                assert!(points.iter().all(|&(a, b): &(i32, i32)| (a - x).abs() >= 9 || (b - y).abs() >= 26));
+                points.push((x, y));
+                let mut card = Canvas::new(c.w, c.h);
+                o.mouse = Some((x * o.plan.zoom, y * o.plan.zoom));
+                o.paint_notes(&mut card, 0);
+                let mut expected = Canvas::new(c.w, c.h);
+                let (x, y) = (f.x as i32, f.y as i32);
+                o.card(&mut expected, &f.intern.title, "b", "Edits files", (x, y - 22, y + 6));
+                assert!(card.px == expected.px, "card for {}", f.intern.id);
+            }
+        }
+    }
+
+    #[test]
     fn who_is_read_goes_to_play() {
         let mut o = Office::new();
         o.resize(1600, 900);
@@ -1317,24 +1413,33 @@ mod tests {
     }
 
     #[test]
-    fn what_you_must_see_gets_a_place_first() {
+    fn a_full_lounge_and_a_full_office_make_room_for_everyone() {
         let mut o = Office::new();
         o.resize(1600, 900);
-        let sofas = Plan::fit(o.screen, (0, 99)).sofas(); // As many as this screen can have.
-        let rest = |id: i32, ended, unread| Person { ended, ..person(&id.to_string(), State::Done { unread }, vec![]) };
-        let mut people: Vec<_> = (0..sofas).map(|i| rest(i, i as i64, i == 0)).collect();
+        let mut people: Vec<_> =
+            (0..35).map(|i| person(&i.to_string(), State::Done { unread: i == 0 }, vec![])).collect();
         o.update(news(people.clone()));
-        people.push(rest(99, 99, true));
-        o.update(news(people.clone()));
-        run(&mut o, 20.0);
-        let outside: Vec<_> = o.workers.iter().filter(|w| w.spot.is_none()).map(|w| w.person.id.as_str()).collect();
-        assert_eq!(outside, ["1"], "the oldest result that you read already");
-
+        assert!(o.workers.iter().all(|w| matches!(w.spot, Some(Spot::Sofa(_)))));
         o.resize(320, 240);
-        let mut people: Vec<_> = (0..9).map(|i| person(&i.to_string(), WORK, vec![])).collect();
+        people.extend((0..10).map(|i| person(&format!("work{i}"), WORK, vec![])));
         people.push(person("me", State::NeedsYou, vec![]));
         o.update(news(people));
-        assert!(o.workers.iter().any(|w| w.person.id == "me" && w.at_desk()));
+        o.snap();
+        assert_eq!(o.workers.iter().filter(|w| w.at_desk()).count(), 11);
+        let mut c = Canvas::new(1, 1);
+        o.paint(&mut c, 0);
+        assert_eq!((c.w, c.h), (320, 240));
+        let before = c.px.clone();
+        let w = o.workers.last().unwrap();
+        o.mouse = Some((w.x as i32 * c.w / o.plan.w, (w.y as i32 - 10) * c.h / o.plan.h));
+        o.paint(&mut c, 0);
+        assert!(c.px != before, "the mouse follows the smaller picture");
+        let mut points = std::collections::HashSet::new();
+        for w in &o.workers {
+            assert!(w.spot.is_some());
+            assert!(points.insert((w.x as i32, w.y as i32)));
+            assert!(w.x < o.plan.w as f32 && w.y < o.plan.h as f32);
+        }
     }
 
     #[test]
@@ -1354,18 +1459,9 @@ mod tests {
                     (0..62 * STEPS_PER_SECOND).for_each(|_| o.tick());
                     plans.push(o.plan.clone());
                 }
-                assert!(plans[1..].iter().all(|p| *p == plans[1]), "{screen:?} {work} {rest}");
+                assert!(plans[1..].iter().all(|p| *p == plans[1]), "{screen:?} {work} {rest} {plans:?}");
             }
         }
-        // Too few desks: a worker that comes back waits for its turn.
-        let mut o = Office::new();
-        o.resize(320, 240);
-        let seats = o.plan.desks();
-        let mut all = people(seats + 1, seats + 1);
-        all.people[0].state = State::Failed;
-        o.update(all);
-        o.update(people(seats + 1, seats + 1));
-        assert!(o.workers[0].spot.is_none() && o.workers[1..].iter().all(|w| w.at_desk()));
     }
 
     #[test]

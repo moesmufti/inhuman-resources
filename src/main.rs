@@ -4,6 +4,7 @@ mod demo;
 mod draw;
 mod far;
 mod feed;
+#[cfg(target_os = "macos")]
 mod lock;
 mod office;
 mod props;
@@ -11,14 +12,12 @@ mod room;
 mod screen;
 mod season;
 mod update;
+#[cfg(target_os = "macos")]
 mod window;
 
 use std::ffi::{c_char, c_int, c_long};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use office::STEPS_PER_SECOND;
 
@@ -102,12 +101,22 @@ fn main() {
     }
     match shot {
         Some(file) => picture(&file, demo, size, mouse, after, now),
+        #[cfg(not(target_os = "macos"))]
+        None => {
+            eprintln!("The window needs macOS. Use --shot FILE.png to save a picture.");
+            std::process::exit(2);
+        }
+        #[cfg(target_os = "macos")]
         None if demo => {
-            let start = Instant::now();
+            let start = std::time::Instant::now();
             let news = move || Some(demo::at(start.elapsed().as_secs_f32(), unix_now()));
             window::run(Box::new(news), Box::new(|_| {}));
         }
+        #[cfg(target_os = "macos")]
         None => {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::{Arc, mpsc};
+
             let hidden = Arc::new(AtomicBool::new(true)); // Until the window is there.
             let (out, news) = mpsc::channel();
             let flag = hidden.clone();

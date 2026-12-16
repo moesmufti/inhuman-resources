@@ -8,9 +8,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+#[cfg(target_os = "macos")]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::Sender,
+};
 use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::{Connection, OpenFlags, Result};
@@ -95,6 +98,7 @@ const LIVE: &str = "('preparing', 'starting', 'running', 'waiting')";
 const ENDED: &str = "('completed', 'failed', 'cancelled', 'interrupted', 'rolled_back')";
 
 /// Read again and again, and send each change. Runs until the receiver is gone.
+#[cfg(target_os = "macos")]
 pub fn watch(home: PathBuf, hidden: Arc<AtomicBool>, out: Sender<Snapshot>) {
     let mut source = Source::new(&home);
     let mut last = None;

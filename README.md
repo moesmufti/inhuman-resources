@@ -68,7 +68,7 @@ Put the mouse on somebody to see the title, the account and what it does.
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/crowd.png" width="170" alt=""></td>
-<td><b>Many interns.</b> <code>+5</code> at the balloons or on the door means five more that do not fit. The ones that you must see come first. When an intern is done, the balloon pops and the paper lands on the desk. When it failed, the balloon turns gray and flies away.</td>
+<td><b>Room for everyone.</b> The office zooms out when the desks or the lounge fill up. Large teams float in rows above their desk. Put the mouse on any balloon to see the intern’s card. When an intern is done, the balloon pops and the paper lands on the desk. When it failed, the balloon turns gray and flies away.</td>
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/done.png" width="120" alt=""></td>
