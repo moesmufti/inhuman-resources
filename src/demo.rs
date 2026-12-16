@@ -33,14 +33,14 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
     if let Some(h) = &mut helper {
         h.boss = Some("b-Review the diff".into());
     }
-    let crowd = (0..12).map(|i| {
+    let crowd = (0..45).map(|i| {
         intern(
             "f",
             &format!("Check page {i}"),
             i % 4,
             [Edit, Web, Think][i % 3],
-            i as f32 * 0.3,
-            45.0 + i as f32,
+            if i < 12 { i as f32 * 0.3 } else { 18.0 },
+            if i < 12 { 45.0 + i as f32 } else { 40.0 },
             i != 4,
         )
     });

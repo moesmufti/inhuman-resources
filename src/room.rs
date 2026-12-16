@@ -91,7 +91,10 @@ pub fn paint(p: &Plan, art: &Art, sun: Sun, season: Season, used: &[Spot], parce
         c.blit(s, CORRIDOR + i * p.cell_w - s.w / 2, window_y(p) + 5);
     }
 
-    for i in 0..p.desks() {
+    for table in &p.tables {
+        team_table(&mut c, art, table.x, table.y, table.benches, table.colour);
+    }
+    for i in 0..p.regular {
         let (free, (x, y)) = (!used.contains(&Spot::Desk(i)), p.desk(i));
         // The chair is in front of a desk or behind it.
         if free && p.faces(i) == 0 {
@@ -115,11 +118,12 @@ pub fn paint(p: &Plan, art: &Art, sun: Sun, season: Season, used: &[Spot], parce
         c.blit(s, x - s.w / 2, y - s.h);
     };
     let [big, tall, cactus] = &art.plants;
-    for (i, row) in (0..p.cols)
-        .flat_map(|i| (0..p.rows).map(move |r| (i, r)))
-        .filter(|(i, r)| p.faces(r * p.cols + i) != 3 && (i + r) % 2 == 1)
-    {
-        let y = p.desk(row * p.cols).1 - 6;
+    for desk in 0..p.regular {
+        let (i, row) = (desk % p.cols, desk / p.cols);
+        if p.faces(desk) == 3 || (i + row) % 2 == 0 {
+            continue;
+        }
+        let y = p.desk(desk).1 - 6;
         plant(if row % 2 == 0 { tall } else { cactus }, CORRIDOR + i * p.cell_w, y);
     }
     plant(big, 10, p.lounge_y - 2);
@@ -274,6 +278,39 @@ fn desk(c: &mut Canvas, art: &Art, x: i32, y: i32) {
     (0..12).for_each(|i| c.part(&art.desk, (23, 0, 1, 32), x - 6 + i, y - 32, false));
     c.part(&art.desk, (0, 0, 24, 32), x - 30, y - 32, false);
     c.part(&art.desk, (24, 0, 24, 32), x + 6, y - 32, false);
+}
+
+/// One rug joins the leader's desk to the little desks of the team.
+fn team_table(c: &mut Canvas, art: &Art, x: i32, y: i32, benches: usize, colour: Rgb) {
+    let width = 78 + 80 * benches as i32;
+    let wool = mix(0xFF514B5B, colour, 0.18);
+    let trim = mix(0xFFBEAAA0, colour, 0.48);
+    c.pill(x - 38, y - 63, width, 71, 0xFF353040);
+    c.pill(x - 37, y - 62, width - 2, 69, wool);
+    c.pill(x - 35, y - 60, width - 6, 65, trim);
+    c.pill(x - 34, y - 59, width - 8, 63, wool);
+    desk(c, art, x, y + 4);
+
+    for bank in 0..benches as i32 {
+        let middle = x + 80 * (bank + 1);
+        for row in 0..3 {
+            let seat = y - 48 + 20 * row;
+            c.oval(middle, seat + 8, 38, 2, 0x48000000);
+            for dx in [-35, 32] {
+                c.rect(middle + dx, seat + 4, 3, 5, INK);
+                c.rect(middle + dx + 1, seat + 5, 1, 3, 0xFF869196);
+            }
+            for col in -2..=2 {
+                let cx = middle + 16 * col;
+                c.pill(cx - 5, seat - 6, 11, 6, INK);
+                c.pill(cx - 4, seat - 5, 9, 5, trim);
+            }
+            c.rect(middle - 38, seat - 3, 76, 10, 0xFF4E2B33);
+            c.rect(middle - 37, seat - 2, 74, 8, 0xFF8A5E46);
+            c.rect(middle - 37, seat - 2, 74, 6, 0xFFB38A57);
+            c.rect(middle - 37, seat + 4, 74, 1, 0xFFD6AE6E);
+        }
+    }
 }
 
 /// The part of a desk that hides who sits behind it: x, y, width and height.

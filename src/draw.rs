@@ -386,21 +386,17 @@ const MINI: [&str; 12] = [
 ];
 
 /// How one employee looks: a sheet of 8 frames (walk 0-2, type 3-4, read 5-6, sit 7) by 3 views
-/// (front, back, right), and the same person as an intern.
+/// (front, back, right).
 pub struct Look {
     pub sheet: Sprite,
     /// The front of the sheet again, with only the eyelids: draw it on top to blink.
     pub lids: Sprite,
-    pub mini: Sprite,
     pub skin: Rgb,
 }
 
 impl Look {
     pub fn new(seed: u64, shirt: Rgb) -> Self {
-        let pick = |shift: u32, n: usize| (seed >> shift) as usize % n;
-        let hair_colour = HAIR_COLOURS[pick(8, HAIR_COLOURS.len())];
-        let skin = &SKINS[pick(16, SKINS.len())];
-        let pants = PANTS[pick(24, PANTS.len())];
+        let (hair_colour, skin, pants) = palette(seed);
         let [body, eyes, iris, lashes, trousers, top, shoes, beard, moustache, glasses, paper] =
             art!("body", "eyes", "iris", "lashes", "pants", "shirt", "shoes", "beard", "moustache", "glasses", "paper")
                 .map(Sprite::png);
@@ -414,8 +410,8 @@ impl Look {
         sheet.under(&trousers.tint(pants));
         sheet.under(&top.tint(shirt));
         sheet.under(&shoes.tint(0xFFD8D8DC));
-        sheet.under(&Sprite::png(HAIR[pick(0, HAIR.len())]).tint(hair_colour));
-        match pick(32, 8) {
+        sheet.under(&Sprite::png(HAIR[seed as usize % HAIR.len()]).tint(hair_colour));
+        match (seed >> 32) % 8 {
             0 => sheet.under(&beard.tint(hair_colour)),
             1 => sheet.under(&moustache.tint(hair_colour)),
             2 | 3 => sheet.under(&glasses),
@@ -429,16 +425,28 @@ impl Look {
             _ => 0,
         };
         let lids = Sprite { w: sheet.w, h: 32, px: (0..sheet.w as usize * 32).map(lid).collect() };
-        let mini = Sprite::letters(&MINI, |b| match b {
-            b'h' => hair_colour,
-            b's' => 0xFF000000 | skin[2],
-            b'e' | b'k' => INK,
-            b't' => shirt,
-            b'p' => pants,
-            _ => 0,
-        });
-        Self { sheet, lids, mini, skin: 0xFF000000 | skin[1] }
+        Self { sheet, lids, skin: 0xFF000000 | skin[1] }
     }
+}
+
+fn palette(seed: u64) -> (Rgb, &'static [Rgb; 10], Rgb) {
+    let pick = |shift: u32, n: usize| (seed >> shift) as usize % n;
+    let hair_colour = HAIR_COLOURS[pick(8, HAIR_COLOURS.len())];
+    let skin = &SKINS[pick(16, SKINS.len())];
+    let pants = PANTS[pick(24, PANTS.len())];
+    (hair_colour, skin, pants)
+}
+
+pub fn mini(seed: u64, shirt: Rgb) -> Sprite {
+    let (hair_colour, skin, pants) = palette(seed);
+    Sprite::letters(&MINI, |b| match b {
+        b'h' => hair_colour,
+        b's' => 0xFF000000 | skin[2],
+        b'e' | b'k' => INK,
+        b't' => shirt,
+        b'p' => pants,
+        _ => 0,
+    })
 }
 
 pub fn balloon(c: Rgb) -> Sprite {

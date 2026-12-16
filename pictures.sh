@@ -49,15 +49,15 @@ for name in day dusk night spring easter kingsday halloween winter christmas new
 done
 
 # Who is who.
-shot card --date 2026-06-10 --clock 14:30 --mouse 726x312
-part card card 680:365:430:30
-part needs-you day 235:210:100:175
-part interns day 310:275:555:115
-part crowd day 300:330:60:382
-part done day 162:142:94:758
-part failed day 136:150:322:750
-part nap day 152:144:448:756
-part break day 180:164:654:736
-part cat day 142:81:114:690
+shot card --date 2026-06-10 --clock 14:30 --mouse 726x220
+part card card 680:305:430:5
+part needs-you day 235:210:100:100
+part interns day 310:275:555:30
+part crowd day 500:250:1100:325
+part done day 162:142:94:590
+part failed day 136:150:322:577
+part nap day 152:144:448:585
+part break day 180:164:654:560
+part cat day 142:81:114:515
 rm -r "$tmp"
 ls -l "$out"

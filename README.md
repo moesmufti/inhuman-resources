@@ -8,10 +8,10 @@
 
 An unofficial hobby project. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
-A tiny native Mac app for a spare screen. Every agent thread is a person at a desk, every subagent
-is an intern on a balloon, and the one that needs you stands up and waves.
+A tiny native Mac app for a spare screen. Each thread gets a desk. Its subagents are interns.
+Small teams float on balloons. Large teams sit together. Whoever needs you stands up and waves.
 
-<img src="assets/readme/office.gif" width="800" alt="The office with made-up agents: one waves for attention, interns float on balloons, one is done and walks to the lounge">
+<img src="assets/readme/office.gif" width="800" alt="The office with made-up agents: one waves for attention, interns work together at small desks, one is done and walks to the lounge">
 
 </div>
 
@@ -64,11 +64,11 @@ Put the mouse on somebody to see the title, the account and what it does.
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/interns.png" width="170" alt=""></td>
-<td><b>Works.</b> One person per thread, and the shirt has the colour of its account in T3 Code. The monitor shows the kind of work: a terminal, an editor, files, a web page, a chat with you, a tool, a video call with the interns, a disk cleaner when it makes its context smaller, a screen saver when it thinks, and Pong when it waits. <b>Interns</b> are subagents: each one floats on a balloon in the colour of its account, tied to its boss. An intern can have interns: the agents of a workflow are tied to the workflow.</td>
+<td><b>Works.</b> One person per thread, and the shirt has the colour of its account in T3 Code. The monitor shows the kind of work: a terminal, an editor, files, a web page, a chat with you, a tool, a video call with the interns, a disk cleaner when it makes its context smaller, a screen saver when it thinks, and Pong when it waits. <b>Small teams.</b> Each intern floats on a balloon in the colour of its account. The string leads to its boss, who can also be an intern. A balloon pops when the work is done. If the work fails, it turns grey and flies away.</td>
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/crowd.png" width="170" alt=""></td>
-<td><b>Room for everyone.</b> The office zooms out when the desks or the lounge fill up. Large teams float in rows above their desk. Put the mouse on any balloon to see the intern’s card. When an intern is done, the balloon pops and the paper lands on the desk. When it failed, the balloon turns gray and flies away.</td>
+<td><b>Large teams.</b> When the seventh intern arrives, the team gets small desks beside its leader. The rug shows who belongs together. Put the mouse on any intern to see their work. The team keeps its desks until only four interns remain.</td>
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/done.png" width="120" alt=""></td>
