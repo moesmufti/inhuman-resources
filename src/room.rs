@@ -70,7 +70,7 @@ const WINDOW: (i32, i32) = (40, 25);
 const LIGHT: Rgb = 0xFFF2CF8E;
 
 /// `used` are the places of somebody: those have a lamp on.
-pub fn paint(p: &Plan, art: &Art, sun: Sun, season: Season, used: &[Spot]) -> Canvas {
+pub fn paint(p: &Plan, art: &Art, sun: Sun, season: Season, used: &[Spot], parcel: Option<&Sprite>) -> Canvas {
     let mut c = Canvas::new(p.w, p.h);
     let (light, floor) = (sun.light(), p.floor());
     planks(&mut c, floor, p.lounge_y);
@@ -123,6 +123,9 @@ pub fn paint(p: &Plan, art: &Art, sun: Sun, season: Season, used: &[Spot]) -> Ca
         plant(if row % 2 == 0 { tall } else { cactus }, CORRIDOR + i * p.cell_w, y);
     }
     plant(big, 10, p.lounge_y - 2);
+    if let Some(s) = parcel {
+        plant(s, p.parcel().0, p.parcel().1);
+    }
     for i in 0..p.sofas() {
         let ((x, y), (px, _)) = (p.lounge(i), at(p, Spot::Sofa(i)));
         let colour = (i + i / p.lounge_cols) as usize % 3;

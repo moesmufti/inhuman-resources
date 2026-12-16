@@ -37,6 +37,19 @@ const CLOUD: [&str; 7] = [
     ".SSSSSSSSSSSS.",
 ];
 
+/// A new version of this program.
+const PARCEL: [&str; 9] = [
+    "ttttwwtttt",
+    "ttttwwtttt",
+    "nnnnssnnnn",
+    "tttttttttt",
+    "ttttGGtttt",
+    "tttGGGGttt",
+    "ttttGGtttt",
+    "ttttGGtttt",
+    "tttttttttt",
+];
+
 const BULB: [&str; 8] = [".yyy.", "yywyy", "ywyyy", "yyyyy", ".yyy.", ".yyy.", "..s..", "..s.."];
 
 fn colour(b: u8) -> Rgb {
@@ -65,6 +78,7 @@ pub struct Props {
     pub cat: Sprite,
     pub cloud: Sprite,
     pub bulb: Sprite,
+    pub parcel: Sprite,
 }
 
 pub fn draw(rows: &[&str]) -> Sprite {
@@ -73,7 +87,13 @@ pub fn draw(rows: &[&str]) -> Sprite {
 
 impl Props {
     pub fn new() -> Self {
-        Self { toys: TOYS.map(draw).into(), cat: draw(&CAT), cloud: draw(&CLOUD), bulb: draw(&BULB) }
+        Self {
+            toys: TOYS.map(draw).into(),
+            cat: draw(&CAT),
+            cloud: draw(&CLOUD),
+            bulb: draw(&BULB),
+            parcel: draw(&PARCEL),
+        }
     }
 
     /// The thing that this person took from home.

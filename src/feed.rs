@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rusqlite::{Connection, OpenFlags, Result};
 
 use crate::far::{self, Far};
+use crate::update;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -81,6 +82,8 @@ pub struct Account {
 pub struct Snapshot {
     pub people: Vec<Person>,
     pub accounts: Vec<Account>,
+    /// There is a newer version of this program.
+    pub newer: bool,
     pub problem: Option<String>,
 }
 
@@ -161,6 +164,7 @@ impl Source {
         let (people, accounts) = self.far.read();
         snapshot.people.extend(people);
         snapshot.accounts.extend(accounts);
+        snapshot.newer = update::ready();
         (self.stamps, self.read_at) = (stamps, Some(Instant::now()));
         Ok(Some(snapshot))
     }

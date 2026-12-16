@@ -2,6 +2,10 @@
 # Build "Inhuman Resources.app" in target/. Drag it to Applications if you want to keep it there.
 set -eu
 cd "$(dirname "$0")"
+# For the parcel at the door (src/update.rs): the git folder, and the newest commits in this version.
+OFFICE_GIT="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+OFFICE_BUILT="$(git rev-parse HEAD 2>/dev/null || true) $(git merge-base HEAD origin/main 2>/dev/null || true)"
+export OFFICE_GIT OFFICE_BUILT
 cargo build --release
 app="target/Inhuman Resources.app"
 icons="$(mktemp -d)/icon.iconset"

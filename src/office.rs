@@ -119,6 +119,11 @@ impl Plan {
         TOP + self.row_h - 37
     }
 
+    /// The middle of the parcel next to the door, and the floor there.
+    pub fn parcel(&self) -> (i32, i32) {
+        (CORRIDOR + 4, self.floor() + 6)
+    }
+
     /// How somebody sits at a desk: 0 looks at you, 1 looks at the wall, and 2 and 3 share a table
     /// and look at each other. Each row has all of them.
     pub fn faces(&self, desk: i32) -> i32 {
@@ -332,6 +337,8 @@ pub struct Office {
     sun: Sun,
     season: Season,
     used: Vec<Spot>,
+    /// A parcel at the door: there is a newer version of this program.
+    newer: bool,
     hat: Option<Sprite>,
     art: Art,
     props: Props,
@@ -356,6 +363,7 @@ impl Office {
             sun: Sun::at(0),
             season: Season::Winter,
             used: vec![],
+            newer: false,
             hat: None,
             art: Art::new(),
             props: Props::new(),
@@ -377,6 +385,10 @@ impl Office {
         self.problem = news.problem;
         if self.problem.is_some() {
             return; // Keep the last known office on the screen.
+        }
+        if news.newer != self.newer {
+            self.newer = news.newer;
+            self.room.w = 0; // Paint the room again.
         }
         self.accounts = news.accounts.into_iter().map(|a| (a.id.clone(), a)).collect();
         let mut people: HashMap<String, Person> = HashMap::new();
@@ -593,7 +605,8 @@ impl Office {
         let places = || (0..self.plan.desks()).map(Spot::Desk).chain((0..self.plan.sofas()).map(Spot::Sofa));
         let used: Vec<Spot> = places().filter(|s| self.workers.iter().any(|w| w.spot == Some(*s))).collect();
         if (self.room.w, sun, season) != (self.plan.w, self.sun, self.season) || used != self.used {
-            self.room = room::paint(&self.plan, &self.art, sun, season, &used);
+            let parcel = self.newer.then_some(&self.props.parcel);
+            self.room = room::paint(&self.plan, &self.art, sun, season, &used, parcel);
             self.hat = season.hat().map(props::draw);
             (self.sun, self.season, self.used) = (sun, season, used);
         }
@@ -1003,7 +1016,11 @@ impl Office {
                 State::Napping(until) => format!("Naps until {until}"),
             };
             let (top, end) = (w.y as i32 - size(w).1, w.y as i32 + size(w).2 + 1);
-            self.card(c, &w.person.title, &w.person.account, &note, (w.x as i32, top, end));
+            return self.card(c, &w.person.title, &w.person.account, &note, (w.x as i32, top, end));
+        }
+        let (px, py) = self.plan.parcel();
+        if self.newer && over(px as f32, py as f32, (6, 11, 1)) {
+            self.card(c, "A new version is ready", "Inhuman Resources", "Run ./app.sh", (px, py - 11, py + 2));
         }
     }
 
@@ -1364,6 +1381,23 @@ mod tests {
         assert_eq!(o.time, 365.0 * 86400.0 + 10.0);
         assert!((o.workers[0].floats[0].x - o.workers[0].x).abs() < 40.0);
         assert!(!o.lively(), "now it only sways");
+    }
+
+    #[test]
+    fn a_new_version_is_a_parcel_at_the_door() {
+        let mut o = Office::new();
+        o.resize(1600, 900);
+        let mut look = |newer, problem: Option<&str>| {
+            o.update(Snapshot { newer, problem: problem.map(Into::into), ..news(vec![]) });
+            let ((x, y), mut c) = (o.plan.parcel(), Canvas::new(1, 1));
+            o.paint(&mut c, 0);
+            c.px[((y - 3) * c.w + x) as usize]
+        };
+        let floor = look(false, None);
+        let parcel = look(true, None);
+        assert_ne!(parcel, floor);
+        assert_eq!(look(false, Some("Cannot read")), look(true, Some("Cannot read")), "an error says nothing about it");
+        assert_eq!(look(false, None), floor, "the new version runs");
     }
 
     #[test]

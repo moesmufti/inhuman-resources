@@ -84,6 +84,7 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
             .enumerate()
             .map(|(i, (name, colour))| Account { id: i.to_string(), name: name.to_string(), colour: *colour })
             .collect(),
+        newer: t > 45.0,
         problem: None,
     }
 }

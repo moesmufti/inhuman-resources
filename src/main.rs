@@ -10,6 +10,7 @@ mod props;
 mod room;
 mod screen;
 mod season;
+mod update;
 mod window;
 
 use std::ffi::{c_char, c_int, c_long};

@@ -151,6 +151,8 @@ So you see from the sofa if somebody needs you.
   list for its own start, in `~/Library/Application Support/t3code-v2/IndexedDB`. The office reads
   that copy as plain files. It does not connect to the machine, and it takes the same things:
   titles, states, and the names and colours of the accounts.
+- To know if there is a newer version, it reads where `origin/main` is in the git folder that you
+  built it from. It does not fetch.
 - It takes titles, states and kinds of activity. It does not use the text of prompts, commands,
   files or answers.
 - It is light: about 30 MB of memory and less than 1% of one processor core. It paints a small
@@ -164,6 +166,9 @@ So you see from the sofa if somebody needs you.
 ## Good to know
 
 - In the window, `f` is full screen.
+- A parcel next to the door: there is a newer version. Do `git pull` and `./app.sh`, and open the
+  new app. The parcel comes after a `git fetch`. T3 Code can do that by itself: see `Git fetch
+  interval` in its settings.
 - When T3 Code keeps its data in a different folder, set `T3CODE_HOME`, as for T3 Code itself.
 - `cargo run --release -- --help` shows how to make a picture without a window, for each date and
   time of day.
@@ -180,7 +185,7 @@ So you see from the sofa if somebody needs you.
 
 ## Change it
 
-The program is small: about 5,200 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
+The program is small: about 5,400 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
 the rules of the house, for people and for agents.
 
 | File | Content |
