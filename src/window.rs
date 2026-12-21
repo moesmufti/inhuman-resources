@@ -7,10 +7,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSColor, NSEvent, NSMenu,
-    NSMenuItem, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace, NSWorkspaceScreensDidSleepNotification,
-    NSWorkspaceScreensDidWakeNotification,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSColor, NSCursor,
+    NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowDelegate, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
 };
 use objc2_core_foundation::{CFData, CFRetained};
 use objc2_core_graphics::{
@@ -18,7 +18,8 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{
     NSActivityOptions, NSContainsRect, NSDistributedNotificationCenter, NSNotification, NSObjectProtocol, NSPoint,
-    NSPointInRect, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSUserDefaults,
+    NSPointInRect, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
+    NSUserDefaults,
 };
 use objc2_quartz_core::{CALayer, CATransaction, kCAFilterNearest};
 
@@ -46,6 +47,8 @@ pub struct Stage {
     layer: Retained<CALayer>,
     /// Set as long as the Mac is locked.
     locked: Option<Locked>,
+    /// The mouse is a hand: a click opens a thread.
+    hand: bool,
     /// Is the display on?
     awake: bool,
     /// Set as long as this program keeps the displays on.
@@ -121,6 +124,25 @@ define_class!(
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             true
+        }
+
+        /// One click is enough, also when a different program has the focus.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        /// A click on somebody opens the thread in T3 Code. The count is 0 after a drag.
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let Some(window) = self.window().filter(|_| event.clickCount() == 1) else { return };
+            let Ok(mut stage) = self.ivars().try_borrow_mut() else { return };
+            stage.office.mouse = Some(self.pixel(&window, event.locationInWindow()));
+            let link = stage.office.link();
+            drop(stage);
+            if let Some(url) = link.and_then(|l| NSURL::URLWithString(&NSString::from_str(&l))) {
+                NSWorkspace::sharedWorkspace().openURL(&url);
+            }
         }
 
         #[unsafe(method(keyDown:))]
@@ -279,21 +301,46 @@ impl OfficeView {
         let Some(window) = self.window() else { return };
         {
             let Ok(mut stage) = self.ivars().try_borrow_mut() else { return };
-            let Stage { office, canvas, news, locked, .. } = &mut *stage;
+            let Stage { office, news, .. } = &mut *stage;
             if let Some(n) = news() {
                 office.update(n);
             }
             let (size, scale) = (self.bounds().size, window.backingScaleFactor());
             office.resize((size.width * scale) as i32, (size.height * scale) as i32);
-            let at = self.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
-            // No titles on the lock screen.
-            let inside = NSPointInRect(at, self.bounds()) && locked.is_none();
-            office.mouse = inside.then_some(((at.x * scale) as i32, ((size.height - at.y) * scale) as i32));
             (0..steps).for_each(|_| office.tick());
+            self.look_at_mouse(&mut stage, &window);
+            let Stage { office, canvas, hand, .. } = &mut *stage;
+            // The window takes the arrow back by itself at its edges, so say it again each time.
+            let link = office.link().is_some();
+            if link {
+                NSCursor::pointingHandCursor().set();
+            } else if *hand {
+                NSCursor::arrowCursor().set();
+            }
+            *hand = link;
             office.paint(canvas, unix_now());
             self.show(&mut stage, &window, (size, scale));
         }
         self.set_pace();
+    }
+
+    /// Tell the office where the mouse is: only when no other window is in front of it there, and never
+    /// on the lock screen, which shows no titles.
+    fn look_at_mouse(&self, stage: &mut Stage, window: &NSWindow) {
+        let at = window.mouseLocationOutsideOfEventStream();
+        let on_top = || {
+            NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(NSEvent::mouseLocation(), 0, self.mtm())
+                == window.windowNumber()
+        };
+        let inside =
+            stage.locked.is_none() && NSPointInRect(self.convertPoint_fromView(at, None), self.bounds()) && on_top();
+        stage.office.mouse = inside.then(|| self.pixel(window, at));
+    }
+
+    /// The pixel of the picture at a point of the window.
+    fn pixel(&self, window: &NSWindow, at: NSPoint) -> (i32, i32) {
+        let (at, scale) = (self.convertPoint_fromView(at, None), window.backingScaleFactor());
+        ((at.x * scale) as i32, ((self.bounds().size.height - at.y) * scale) as i32)
     }
 
     /// Give the picture to the window server, when it is not the one that the window shows.
@@ -346,23 +393,30 @@ pub fn run(news: News, seen: Seen) {
     let mtm = MainThreadMarker::new().expect("the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    let quit = NSMenuItem::new(mtm);
-    let menu = NSMenu::new(mtm);
-    unsafe {
-        menu.addItemWithTitle_action_keyEquivalent(
-            &NSString::from_str("Close"),
-            Some(sel!(performClose:)),
-            &NSString::from_str("w"),
-        );
-        menu.addItemWithTitle_action_keyEquivalent(
-            &NSString::from_str("Quit"),
-            Some(sel!(terminate:)),
-            &NSString::from_str("q"),
-        );
-    }
-    quit.setSubmenu(Some(&menu));
     let bar = NSMenu::new(mtm);
-    bar.addItem(&quit);
+    let command = NSEventModifierFlags::Command;
+    let menus = [
+        ("Inhuman Resources", &[("Hide", sel!(hide:), "h", command), ("Quit", sel!(terminate:), "q", command)][..]),
+        (
+            "Window",
+            &[
+                ("Minimize", sel!(performMiniaturize:), "m", command),
+                ("Full Screen", sel!(toggleFullScreen:), "f", command | NSEventModifierFlags::Control),
+                ("Close", sel!(performClose:), "w", command),
+            ],
+        ),
+    ];
+    for (title, items) in menus {
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+        for &(name, action, key, with) in items {
+            let (name, key) = (NSString::from_str(name), NSString::from_str(key));
+            let item = unsafe { menu.addItemWithTitle_action_keyEquivalent(&name, Some(action), &key) };
+            item.setKeyEquivalentModifierMask(with);
+        }
+        let entry = NSMenuItem::new(mtm);
+        entry.setSubmenu(Some(&menu));
+        bar.addItem(&entry);
+    }
     app.setMainMenu(Some(&bar));
 
     let frame = NSRect::new(NSPoint::new(120.0, 120.0), NSSize::new(1280.0, 760.0));
@@ -405,6 +459,7 @@ pub fn run(news: News, seen: Seen) {
             shown: vec![],
             layer: layer.clone(),
             locked: None,
+            hand: false,
             awake: true,
             keeps_on: None,
         },

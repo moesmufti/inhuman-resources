@@ -30,6 +30,7 @@ pub const CALM: u64 = 6;
 const AMBER: Rgb = 0xFFFFC02E;
 const RED: Rgb = 0xFFFF6B5E;
 const SOFT: Rgb = 0xFFB9C0D4;
+const NEEDS_YOU: &str = "Needs you";
 
 // ── Layout ──────────────────────────────────────────────────────
 
@@ -330,7 +331,7 @@ impl Plan {
                     Rest::Chat(half) => near(half, 26),
                     Rest::Tv(half) => near(half, 14),
                     Rest::Pong(half) => near(half, 38),
-                    Rest::Fish | Rest::Coffee => -11,
+                    Rest::Fish | Rest::Coffee => -13,
                     _ => 0,
                 };
                 (x + side, y)
@@ -378,7 +379,7 @@ impl Plan {
             .map(|i| {
                 let up = match view {
                     1 => 58,
-                    2 | 3 => 48 + i % 2 * 4,
+                    2 | 3 => 53 + i % 2 * 4, // Above the monitor.
                     _ => 41 + i % 2 * 4,
                 };
                 (((2 * i + 1 - n) * gap / 2) as f32, up as f32)
@@ -437,6 +438,11 @@ impl Worker {
     /// Sits at the desk?
     fn works(&self) -> bool {
         self.at_desk() && self.path.is_empty()
+    }
+
+    /// How far it goes to each side, up and down from its feet, with the monitor in front of it.
+    fn size(&self) -> (i32, i32, i32) {
+        if self.works() && self.view == 1 { (27, 49, 3) } else { (12, 32, 2) }
     }
 
     fn benches(&self) -> usize {
@@ -647,7 +653,7 @@ impl Office {
                 .collect();
             group.sort_by_key(|w| {
                 let urgent = matches!(w.person.state, State::NeedsYou | State::Failed | State::Done { unread: true });
-                (!urgent, if desk { !w.at_desk() as i64 } else { -w.person.ended })
+                (!urgent, if desk { !w.at_desk() as i64 } else { -w.person.since })
             });
             let mut free: Vec<Spot> = (0..seats).map(place).collect();
             let (sits, standing): (Vec<_>, Vec<_>) =
@@ -1061,7 +1067,7 @@ impl Office {
             Some(act) => screen::paint(&mut glass, act, self.second(seed), seed, w.shirt, &team),
             None => screen::alarm(&mut glass),
         }
-        room::light_up(c, (x, y), w.view, &glass, w.shirt);
+        room::light_up(c, (x, y), w.view, &glass, (act, w.shirt));
         let (toy, desk) = (self.props.toy(seed), pile(w.view));
         let [(tx, ty), (mx, my)] =
             [[(-21, 4), (12, -1)], [(-23, -16), (-17, -22)], [(30, -11), (15, -14)], [(-30, -11), (-23, -14)]]
@@ -1087,19 +1093,24 @@ impl Office {
             return;
         }
         let (x, y) = (w.x as i32 - 22, w.y as i32 - if w.at_desk() { 43 } else { 31 });
-        let mut bubble = |x: i32, fill: Rgb| {
+        let rest = if let Some(Spot::Sofa(i)) = w.spot { Some(self.plan.rest(i)) } else { None };
+        // The right one of a pair has its bubble on the right, away from the other one.
+        let right = matches!(rest, Some(Rest::Chat(Half::Right) | Rest::Tv(Half::Right) | Rest::Pong(Half::Right)));
+        let mut bubble = |x: i32, fill: Rgb, right: bool| {
             c.pill(x - 1, y - 1, 13, 13, INK);
             c.pill(x, y, 11, 11, fill);
-            c.rect(x + 8, y + 11, 3, 2, fill);
+            c.rect(if right { x } else { x + 8 }, y + 11, 3, 2, fill);
         };
         match w.person.state {
             State::NeedsYou => {
-                let x = if w.view == 3 { x + 34 } else { x - 6 };
-                bubble(x, AMBER);
+                let right = w.view == 3;
+                let x = if right { x + 34 } else { x - 6 };
+                bubble(x, AMBER, right);
                 c.text("!", x + 5, y + 2, INK);
             }
             State::Done { unread: true } => {
-                bubble(x, WHITE);
+                let x = if right { x + 33 } else { x };
+                bubble(x, WHITE, right);
                 for (dx, dy) in [(2, 5), (3, 6), (4, 7), (5, 6), (6, 5), (7, 4), (8, 3)] {
                     c.rect(x + dx, y + dy, 1, 2, 0xFF2E9E54);
                 }
@@ -1199,6 +1210,30 @@ impl Office {
         }
     }
 
+    /// Who is under the mouse, in art pixels: a person, or one of its interns.
+    fn under(&self, (x, y): (i32, i32)) -> Option<(&Worker, Option<&Float>)> {
+        let over = |cx: f32, cy: f32, (side, up, down)| within((x, y), (cx as i32, cy as i32), (side, up, down));
+        let here = || self.workers.iter().filter(|w| w.spot.is_some());
+        let intern = here().find_map(|w| {
+            let near = |f: &&Float| f.end.is_none() && over(f.x, f.y, (6, if f.seated { 10 } else { 22 }, 5));
+            w.floats.iter().find(near).map(|f| (w, Some(f)))
+        });
+        intern.or_else(|| here().find(|w| over(w.x, w.y, w.size())).map(|w| (w, None)))
+    }
+
+    /// The link that opens the thread under the mouse in T3 Code.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn link(&self) -> Option<String> {
+        let (x, y) = self.mouse?;
+        let person = &self.under(self.art_pixel(x, y))?.0.person;
+        let safe = |b: u8| match b {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            b => format!("%{b:02X}"),
+        };
+        let [machine, id] = [&person.machine, &person.id].map(|s| s.bytes().map(safe).collect::<String>());
+        (!machine.is_empty()).then(|| format!("t3code://threads/{machine}/{id}"))
+    }
+
     /// The only words: who is under the mouse, and what is wrong.
     fn paint_notes(&self, c: &mut Canvas, unix: i64) {
         if let Some(p) = &self.problem {
@@ -1207,35 +1242,32 @@ impl Office {
             c.text(&s, c.w / 2 - text_w(&s) / 2, 11, RED);
         }
         let Some((x, y)) = self.mouse.map(|(x, y)| self.art_pixel(x, y)) else { return };
-        let over = |cx: f32, cy: f32, (side, up, down): (i32, i32, i32)| {
-            (x - cx as i32).abs() <= side && (cy as i32 - up..=cy as i32 + down).contains(&y)
+        // Since when, unless it just began.
+        let lasts = |what: &str, since: i64| match unix - since {
+            60.. if since > 0 => format!("{what}, {}", span(unix - since)),
+            _ => what.into(),
         };
-        let here = || self.workers.iter().filter(|w| w.spot.is_some());
-        if let Some(f) = here()
-            .flat_map(|w| &w.floats)
-            .find(|f| f.end.is_none() && over(f.x, f.y, (6, if f.seated { 10 } else { 22 }, 5)))
-        {
-            let note = if f.intern.needs_you { "Needs you" } else { doing(f.intern.act) };
-            return self.card(
-                c,
-                &f.intern.title,
-                &f.intern.account,
-                note,
-                (f.x as i32, f.y as i32 - if f.seated { 10 } else { 22 }, f.y as i32 + 6),
-            );
-        }
-        let size = |w: &Worker| if w.works() && w.view == 1 { (27, 49, 3) } else { (12, 32, 2) };
-        if let Some(w) = here().find(|w| over(w.x, w.y, size(w))) {
-            let since = || ago(unix - w.person.ended);
-            let note = match &w.person.state {
-                State::Working(act) => doing(*act).into(),
-                State::NeedsYou => "Needs you".into(),
-                State::Done { .. } => format!("Done {}", since()),
-                State::Failed => format!("Failed {}", since()),
-                State::Napping(until) => format!("Naps until {until}"),
-            };
-            let (top, end) = (w.y as i32 - size(w).1, w.y as i32 + size(w).2 + 1);
-            return self.card(c, &w.person.title, &w.person.account, &note, (w.x as i32, top, end));
+        match self.under((x, y)) {
+            Some((_, Some(f))) => {
+                let what = if f.intern.needs_you { NEEDS_YOU } else { doing(f.intern.act) };
+                let note = lasts(what, f.intern.since);
+                let place = (f.x as i32, f.y as i32 - if f.seated { 10 } else { 22 }, f.y as i32 + 6);
+                return self.card(c, &f.intern.title, &f.intern.account, &note, place);
+            }
+            Some((w, None)) => {
+                let since = w.person.since;
+                let note = match &w.person.state {
+                    State::Working(act) => lasts(doing(*act), since),
+                    State::NeedsYou => lasts(NEEDS_YOU, since),
+                    State::Done { .. } => format!("Done {} ago", span(unix - since)),
+                    State::Failed => format!("Failed {} ago", span(unix - since)),
+                    State::Napping(until) => format!("Naps until {until}"),
+                };
+                let (_, up, down) = w.size();
+                let place = (w.x as i32, w.y as i32 - up, w.y as i32 + down + 1);
+                return self.card(c, &w.person.title, &w.person.account, &note, place);
+            }
+            None => {}
         }
         for dock in &self.plan.docks {
             if let Some(selected) = dock.hit(x, y) {
@@ -1245,7 +1277,7 @@ impl Office {
             }
         }
         let (px, py) = self.plan.parcel();
-        if self.newer && over(px as f32, py as f32, (6, 11, 1)) {
+        if self.newer && within((x, y), (px, py), (6, 11, 1)) {
             self.card(c, "A new version is ready", "Inhuman Resources", "Run ./app.sh", (px, py - 11, py + 2));
         }
     }
@@ -1270,7 +1302,7 @@ impl Office {
         let y = y + high - 12;
         c.pill(left + 5, y, 7, 7, self.colour(account));
         c.text(name, left + 15, y, SOFT);
-        c.text(note, left + 23 + text_w(name), y, if note == "Needs you" { AMBER } else { WHITE });
+        c.text(note, left + 23 + text_w(name), y, if note.starts_with(NEEDS_YOU) { AMBER } else { WHITE });
     }
 
     fn colour(&self, account: &str) -> Rgb {
@@ -1325,11 +1357,17 @@ fn wants_desk(s: &State) -> bool {
     matches!(s, State::Working(_) | State::NeedsYou)
 }
 
-fn ago(seconds: i64) -> String {
+fn span(seconds: i64) -> String {
     match seconds.max(0) {
-        s @ 0..3600 => format!("{}m ago", s / 60),
-        s => format!("{}h ago", s / 3600),
+        s @ 0..3600 => format!("{}m", s / 60),
+        s @ 3600..172_800 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86400),
     }
+}
+
+/// Is this point in a box around the feet of somebody: so far to each side, up and down?
+fn within((x, y): (i32, i32), (cx, cy): (i32, i32), (side, up, down): (i32, i32, i32)) -> bool {
+    (x - cx).abs() <= side && (cy - up..=cy + down).contains(&y)
 }
 
 // ── Balloons ────────────────────────────────────────────────────
@@ -1459,7 +1497,15 @@ mod tests {
     use super::*;
 
     fn person(id: &str, state: State, interns: Vec<Intern>) -> Person {
-        Person { id: id.into(), title: format!("Thread {id}"), account: "a".into(), state, ended: 0, interns }
+        Person {
+            id: id.into(),
+            title: format!("Thread {id}"),
+            account: "a".into(),
+            state,
+            since: 0,
+            machine: "mac".into(),
+            interns,
+        }
     }
 
     fn intern(id: &str, boss: Option<&str>, ended: Option<bool>) -> Intern {
@@ -1470,6 +1516,7 @@ mod tests {
             account: "b".into(),
             act: Act::Edit,
             needs_you: false,
+            since: 0,
             ended,
         }
     }
@@ -1621,6 +1668,38 @@ mod tests {
                 assert!(card.px == expected.px, "card for {}", f.intern.id);
             }
         }
+    }
+
+    #[test]
+    fn a_click_opens_the_thread_and_the_card_says_how_long() {
+        let mut o = Office::new();
+        o.resize(1600, 900);
+        let mut boss = person("mcp:launch 1", WORK, vec![intern("1", None, None)]);
+        boss.since = 1000;
+        o.update(news(vec![boss.clone()]));
+        let zoom = o.plan.zoom;
+        let at = |x: f32, y: f32| Some((x as i32 * zoom, y as i32 * zoom));
+        assert_eq!(o.link(), None, "no mouse");
+        let (w, f) = (&o.workers[0], &o.workers[0].floats[0]);
+        let places = [at(w.x, w.y - 10.0), at(f.x, f.y - 10.0)];
+        for place in places {
+            o.mouse = place;
+            assert_eq!(o.link().unwrap(), "t3code://threads/mac/mcp%3Alaunch%201");
+        }
+        o.mouse = places[0];
+        let card = |o: &Office, unix| {
+            let mut c = Canvas::new(o.plan.w, o.plan.h);
+            o.paint_notes(&mut c, unix);
+            c.px
+        };
+        assert!(card(&o, 1000) == card(&o, 1059) && card(&o, 1059) != card(&o, 1060));
+        o.mouse = Some((0, 0));
+        assert_eq!(o.link(), None, "nobody there");
+        boss.machine.clear();
+        o.update(news(vec![boss]));
+        o.mouse = places[0];
+        assert_eq!(o.link(), None, "made-up agents have no thread");
+        assert_eq!([59, 3600, 172_799, 172_800].map(span), ["0m", "1h", "47h", "2d"]);
     }
 
     #[test]

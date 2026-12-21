@@ -3,7 +3,7 @@
 use std::f64::consts::TAU;
 
 use crate::draw::{Canvas, INK, Rgb, Sprite, WHITE, hash, mix};
-use crate::feed::Limit;
+use crate::feed::{Act, Limit};
 use crate::office::{CORRIDOR, Half, Plan, Rest, Spot};
 use crate::season::Season;
 use crate::{props, screen};
@@ -133,6 +133,9 @@ pub fn paint(
             continue;
         }
         let y = p.desk(desk).1 - 6;
+        if i == 0 && p.lounge_y - y < 40 {
+            continue; // The big plant stands there.
+        }
         plant(if row % 2 == 0 { tall } else { cactus }, CORRIDOR + i * p.cell_w, y);
     }
     plant(big, 10, p.lounge_y - 2);
@@ -295,7 +298,7 @@ fn desk(c: &mut Canvas, art: &Art, x: i32, y: i32) {
 
 /// One rug joins the leader's desk to the little desks of the team.
 fn team_table(c: &mut Canvas, art: &Art, x: i32, y: i32, benches: usize, colour: Rgb) {
-    let width = 78 + 80 * benches as i32;
+    let width = 82 + 80 * benches as i32;
     let wool = mix(0xFF514B5B, colour, 0.18);
     let trim = mix(0xFFBEAAA0, colour, 0.48);
     c.pill(x - 38, y - 63, width, 71, 0xFF353040);
@@ -393,15 +396,22 @@ fn slant(x: i32, y: i32, side: i32, n: i32) -> (i32, i32) {
     (x - HALF / 2 + n, y - 44 + near / 3)
 }
 
-/// Show `glass` on the screen of who sits at (x, y) and looks this way. A laptop shows you its back.
-pub fn light_up(c: &mut Canvas, (x, y): (i32, i32), view: i32, glass: &Canvas, shirt: Rgb) {
+/// Show `glass` on the screen of who sits at (x, y) and looks this way. A laptop shows you its back,
+/// with a sticker for the kind of work.
+pub fn light_up(c: &mut Canvas, (x, y): (i32, i32), view: i32, glass: &Canvas, (act, shirt): (Option<Act>, Rgb)) {
     let all = glass.copy(0, 0, screen::W, screen::H);
     match view {
         0 => {
             c.pill(x - 9, y - 8, 18, 12, INK);
             c.pill(x - 8, y - 7, 16, 10, 0xFFC7CCDA);
             c.rect(x - 7, y - 7, 14, 1, WHITE);
-            c.pill(x - 2, y - 4, 4, 4, shirt);
+            let sticker = act.map_or(&[][..], screen::sticker);
+            for (row, line) in sticker.iter().enumerate() {
+                let left = x - line.len() as i32 / 2;
+                for (n, _) in line.bytes().enumerate().filter(|(_, b)| *b == b'x') {
+                    c.dot(left + n as i32, y - 1 - sticker.len() as i32 / 2 + row as i32, shirt);
+                }
+            }
             c.rect(x - 8, y + 2, 16, 1, 0xFF8C93A8);
         }
         1 => c.blit(&all, x - screen::W / 2, y - 46),
@@ -501,8 +511,8 @@ fn games(p: &Plan, used: &[Spot]) -> impl Iterator<Item = (Extra, i32, i32, bool
         let ((x, y), on) = (p.lounge(i), |i| used.contains(&Spot::Sofa(i)));
         match p.rest(i) {
             Rest::Arcade => Some((Extra::Arcade, x, y - 9, on(i))),
-            Rest::Fish => Some((Extra::Tank, x + 10, y - 2, true)),
-            Rest::Coffee => Some((Extra::Coffee, x + 10, y - 2, on(i))),
+            Rest::Fish => Some((Extra::Tank, x + 8, y - 2, true)),
+            Rest::Coffee => Some((Extra::Coffee, x + 8, y - 2, on(i))),
             Rest::Pong(Half::Left) => Some((Extra::Pong, x + p.sofa_w / 2, y - 2, true)),
             Rest::Race => Some((Extra::Race, x, y - 21, on(i))),
             Rest::Tv(Half::Left) => Some((Extra::Tv, x + p.sofa_w / 2, y - 22, on(i) || on(i + 1))),

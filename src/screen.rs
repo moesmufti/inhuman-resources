@@ -188,6 +188,22 @@ pub fn paint(p: &mut Canvas, act: Act, t: i64, seed: u64, mine: Rgb, team: &[Rgb
     }
 }
 
+/// The kind of work as a sticker on the back of a laptop, for who looks at you.
+pub fn sticker(act: Act) -> &'static [&'static str] {
+    match act {
+        Act::Shell => &["x.......", ".x......", "..x.....", ".x......", "x...xxxx"],
+        Act::Edit => &[".....xx.", "....xxxx", "...xxxx.", "..xxxx..", ".xxxx...", ".xx....."],
+        Act::Files => &["xxxx....", "xxxxxxxx", "x......x", "x......x", "xxxxxxxx"],
+        Act::Web => &["..xxxx..", ".x.xx.x.", "xxxxxxxx", "xxxxxxxx", ".x.xx.x.", "..xxxx.."],
+        Act::Tool => &["..x..x..", ".xxxxxx.", "xxx..xxx", "xxx..xxx", ".xxxxxx.", "..x..x.."],
+        Act::Write => &[".xxxxxx.", "xxxxxxxx", "xxxxxxxx", ".xxxxxx.", ".xx.....", ".x......"],
+        Act::Think => &["xx.xx.xx", "xx.xx.xx"],
+        Act::Clean => &["....xx..", "....xx..", "...xxxx.", "..xxxxxx", "..x.xx.x"],
+        Act::Meet => &[".xx..xx.", ".xx..xx.", "........", "xxxxxxxx", "xxxxxxxx"],
+        Act::Wait => &["xxxxxx", ".xxxx.", "..xx..", "..xx..", ".xxxx.", "xxxxxx"],
+    }
+}
+
 /// The person at this monitor needs you.
 pub fn alarm(p: &mut Canvas) {
     p.rect(0, 0, W, H, 0xFFFFC02E);

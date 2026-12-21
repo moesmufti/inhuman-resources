@@ -34,7 +34,8 @@ Inhuman Resources: an office of all the agents that work in T3 Code.
   --date 2027-03-28            the date in that picture
   --mouse 800x300              the place of the mouse in that picture
 
-In the window: f = full screen. Put the mouse on somebody to see the title.";
+In the window: f = full screen. Put the mouse on somebody to see the title, and click to open the
+thread in T3 Code.";
 
 pub fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)

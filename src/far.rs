@@ -29,7 +29,7 @@ pub struct Far {
     /// The folder of the T3 Code app.
     app: PathBuf,
     /// The id that T3 Code gave this Mac. Its own threads come from the state file.
-    here: String,
+    pub here: String,
     stamp: Stamp,
     /// A table never changes, so one look at each is enough.
     tables: HashMap<OsString, Vec<Record>>,
@@ -79,8 +79,12 @@ impl Far {
     fn look(&mut self) -> Seen {
         let stamp = self.stamp();
         if stamp != self.stamp {
-            self.documents = self.load(&stamp);
-            (self.stamp, self.made) = (stamp, None);
+            let documents = self.load(&stamp);
+            self.stamp = stamp;
+            // Most writes of the app are about something else.
+            if documents != self.documents {
+                (self.documents, self.made) = (documents, None);
+            }
         }
         // Time alone changes the state too.
         if self.made.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
@@ -346,8 +350,11 @@ struct Row {
     status: String,
     intern: bool,
     parent: Option<String>,
-    asks: bool,
+    asked: Option<i64>,
     settled: bool,
+    snoozed: bool,
+    /// When its run started; an intern of the provider has no run.
+    begun: i64,
     ended: i64,
     unread: bool,
     recent: bool,
@@ -389,7 +396,8 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
                 coalesce(json_extract(t.value, '$.activityRunStatus'), json_extract(t.value, '$.status')),
                 coalesce(json_extract(t.value, '$.lineage.relationshipToParent') = 'subagent', 0),
                 json_extract(t.value, '$.lineage.parentThreadId'),
-                json_extract(t.value, '$.pendingRuntimeRequest.id') IS NOT NULL,
+                CASE WHEN json_extract(t.value, '$.pendingRuntimeRequest.id') IS NOT NULL
+                  THEN coalesce(unixepoch(json_extract(t.value, '$.pendingRuntimeRequest.createdAt')), 0) END,
                 json_extract(t.value, '$.settledAt') IS NOT NULL,
                 coalesce(unixepoch(json_extract(t.value, '$.latestRunCompletedAt')), 0),
                 coalesce(json_extract(t.value, '$.latestRunCompletedAt')
@@ -406,7 +414,16 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
                    WHERE json_extract(j.value, '$.kind') = 'subagent')),
                 (SELECT group_concat(json_extract(j.value, '$.childThreadId'), char(31))
                  FROM json_each(t.value, '$.pendingBackgroundTasks') j WHERE json_extract(j.value, '$.kind') = 'subagent'),
-                coalesce(json_extract(t.value, '$.updatedAt'), '')
+                coalesce(json_extract(t.value, '$.updatedAt'), ''),
+                coalesce(unixepoch(coalesce(json_extract(t.value, '$.activityRunStartedAt'),
+                  json_extract(t.value, '$.latestRunRequestedAt'), json_extract(t.value, '$.createdAt'))), 0),
+                -- You snoozed it. The same rule as in T3 Code: what is new after that wakes it.
+                coalesce(unixepoch(json_extract(t.value, '$.snoozedUntil')) > unixepoch(), 0)
+                  AND NOT coalesce(json_extract(t.value, '$.pendingRuntimeRequest.kind') <> 'user_input', 0)
+                  AND NOT coalesce(json_extract(t.value, '$.pendingRuntimeRequest.createdAt')
+                    > coalesce(json_extract(t.value, '$.snoozedAt'), ''), 0)
+                  AND NOT coalesce(json_extract(t.value, '$.status') = 'failed' AND json_extract(t.value, '$.latestRunCompletedAt')
+                    > coalesce(json_extract(t.value, '$.snoozedAt'), ''), 0)
          FROM json_each(?1, '$.snapshot.threads') t
          WHERE json_extract(t.value, '$.archivedAt') IS NULL AND json_extract(t.value, '$.deletedAt') IS NULL
          ORDER BY json_extract(t.value, '$.createdAt'), 1"
@@ -461,7 +478,7 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
                 status: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 intern: r.get(4)?,
                 parent: r.get(5)?,
-                asks: r.get(6)?,
+                asked: r.get(6)?,
                 settled: r.get(7)?,
                 ended: r.get(8)?,
                 unread: r.get(9)?,
@@ -476,6 +493,8 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
                     .map(str::to_owned)
                     .collect(),
                 changed: r.get(15)?,
+                begun: r.get(16)?,
+                snoozed: r.get(17)?,
             })
         })?;
         let rows = rows.collect::<Result<Vec<_>>>()?;
@@ -491,9 +510,10 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
             team(&rows, row, None, 0, &mut interns);
             let facts = Facts {
                 status: &row.status,
-                asked: row.asks,
+                asked: row.asked,
                 running: live(&row.status),
                 settled: row.settled,
+                snoozed: row.snoozed,
                 recent: row.recent,
                 unread: row.unread,
                 job: row.job,
@@ -502,9 +522,10 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
             };
             // The list does not say what a thread does.
             let act = if interns.is_empty() { Act::Think } else { Act::Meet };
-            if let Some(state) = feed::state(facts, &interns, || Ok(act))? {
+            let since = if live(&row.status) { row.begun } else { row.ended };
+            if let Some((state, since)) = feed::state(facts, since, &interns, || Ok(act))? {
                 let (id, title, account) = (row.id.clone(), row.title.clone(), row.account.clone());
-                people.push(Person { id, title, account, state, ended: row.ended, interns });
+                people.push(Person { id, title, account, state, since, machine: machine.clone(), interns });
             }
         }
     }
@@ -516,7 +537,7 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
 /// the ones that changed last.
 fn team(rows: &[Row], boss: &Row, above: Option<&str>, deep: u8, out: &mut Vec<Intern>) {
     let mut staff: Vec<&Row> = rows.iter().filter(|r| r.intern && r.parent.as_deref() == Some(&boss.id)).collect();
-    let busy = |r: &Row| live(&r.status) || r.asks || r.interns > 0 || boss.named.contains(&r.id);
+    let busy = |r: &Row| live(&r.status) || r.asked.is_some() || r.interns > 0 || boss.named.contains(&r.id);
     staff.sort_by(|a, b| (busy(b), &b.changed).cmp(&(busy(a), &a.changed)));
     let count = staff.iter().filter(|r| busy(r)).count().max(boss.interns);
     for row in staff.into_iter().take(count) {
@@ -526,7 +547,8 @@ fn team(rows: &[Row], boss: &Row, above: Option<&str>, deep: u8, out: &mut Vec<I
             title: row.title.clone(),
             account: row.account.clone(),
             act: Act::Think,
-            needs_you: row.asks,
+            needs_you: row.asked.is_some(),
+            since: row.asked.unwrap_or(row.begun),
             ended: None,
         });
         if deep < 8 {
@@ -729,6 +751,11 @@ mod tests {
             intern("u", "r", 9, ""),
             // The new message is in the queue, but the run before it still works.
             thread("v queue", "queued", r#","activityRunStatus":"running""#),
+            thread(
+                "w asleep",
+                "completed",
+                &format!(r#"{},"snoozedUntil":"2999-01-01T00:00:00.000Z","snoozedAt":"3000""#, ended(2999)),
+            ),
         ];
         let list = format!(r#"{{"snapshot":{{"threads":[{}]}}}}"#, threads.join(","));
         let (people, accounts, _) = people(&[("m".into(), list), ("m".into(), "not a document".into())], HERE).unwrap();

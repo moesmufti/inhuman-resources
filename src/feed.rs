@@ -6,7 +6,7 @@
 //! while a different program has it open. The queries take titles, states and kinds of activity,
 //! not the text of prompts, commands and answers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::sync::{
@@ -56,8 +56,10 @@ pub struct Person {
     pub title: String,
     pub account: String,
     pub state: State,
-    /// When the last run ended, in Unix seconds.
-    pub ended: i64,
+    /// When this state began, in Unix seconds; 0 when nobody knows.
+    pub since: i64,
+    /// The id that T3 Code gave the machine of this thread, for the link that opens it.
+    pub machine: String,
     pub interns: Vec<Intern>,
 }
 
@@ -70,6 +72,8 @@ pub struct Intern {
     pub account: String,
     pub act: Act,
     pub needs_you: bool,
+    /// When it started, or when it asked you something.
+    pub since: i64,
     /// Set for a short time after the end: did it go well?
     pub ended: Option<bool>,
 }
@@ -148,6 +152,9 @@ pub const LINGER: &str = "-4 hours";
 /// The card shows three lines of a title.
 pub const TITLE: usize = 200;
 const LIVE: &str = "('preparing', 'starting', 'running', 'waiting')";
+/// A failed read is no news in this time: T3 Code can have its file for itself for a moment.
+#[cfg(target_os = "macos")]
+const PATIENCE: Duration = Duration::from_secs(5);
 const ENDED: &str = "('completed', 'failed', 'cancelled', 'interrupted', 'rolled_back')";
 
 /// Read again and again, and send each change. Runs until the receiver is gone.
@@ -155,18 +162,26 @@ const ENDED: &str = "('completed', 'failed', 'cancelled', 'interrupted', 'rolled
 pub fn watch(home: PathBuf, hidden: Arc<AtomicBool>, out: Sender<Snapshot>) {
     let mut source = Source::new(&home);
     let mut last = None;
+    let mut trouble = None;
     loop {
         // Nobody looks: wait until the window wakes this thread.
         while hidden.load(Ordering::Relaxed) {
             std::thread::park();
         }
-        let next = source.poll().unwrap_or_else(|e| {
-            let problem = match source.state.exists() {
-                true => format!("Cannot read T3 Code: {e}"),
-                false => "T3 Code has no data on this Mac".into(),
-            };
-            Some(Snapshot { problem: Some(problem), ..Default::default() })
-        });
+        let next = match source.poll() {
+            Ok(next) => {
+                trouble = None;
+                next
+            }
+            Err(_) if last.is_some() && trouble.get_or_insert_with(Instant::now).elapsed() < PATIENCE => None,
+            Err(e) => {
+                let problem = match source.state.exists() {
+                    true => format!("Cannot read T3 Code: {e}"),
+                    false => "T3 Code has no data on this Mac".into(),
+                };
+                Some(Snapshot { problem: Some(problem), ..Default::default() })
+            }
+        };
         if let Some(next) = next.filter(|n| last.as_ref() != Some(n)) {
             last = Some(next.clone());
             if out.send(next).is_err() {
@@ -215,6 +230,7 @@ impl Source {
         // As a statement: the call for this needs a newer SQLite than the other calls.
         db.execute_batch("PRAGMA busy_timeout = 250")?;
         let mut snapshot = read(&db)?;
+        snapshot.people.iter_mut().for_each(|p| p.machine = self.far.here.clone());
         // Settings that it cannot read cost the names and the colours, not the office.
         let settings = std::fs::read_to_string(&self.settings).unwrap_or_default();
         snapshot.accounts = accounts(&db, &settings).unwrap_or_default();
@@ -235,21 +251,40 @@ fn read(db: &Connection) -> Result<Snapshot> {
     // A run does not wait for a link card. The card is old when you asked for a run after it.
     // T3 Code has an index for each of the three, when the conditions have the same form as in the
     // index: without it this reads all messages of all threads.
-    let asks: HashSet<String> = db
-        .prepare(&format!(
-            "SELECT thread_id FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending'
-             UNION ALL SELECT i.thread_id FROM orchestration_v2_projection_turn_items i
+    // T3 Code keeps a thread asleep when the question came before you snoozed it, but only for a
+    // plain question: a secret, a link or a permission always wakes it.
+    struct Ask {
+        at: String,
+        since: i64,
+        wakes: bool,
+    }
+    let mut asks: HashMap<String, Vec<Ask>> = HashMap::new();
+    let mut open = db.prepare(&format!(
+        "SELECT thread_id, created_at, unixepoch(created_at), kind <> 'user_input'
+               FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending'
+             UNION ALL SELECT i.thread_id, json_extract(i.payload_json, '$.startedAt'),
+                 unixepoch(json_extract(i.payload_json, '$.startedAt')), 1
+               FROM orchestration_v2_projection_turn_items i
                JOIN orchestration_v2_projection_runs r ON r.run_id = i.run_id
                WHERE i.status IN ('pending', 'running', 'waiting') AND i.status = 'waiting'
                  AND i.type = 'secret_request' AND r.status IN {LIVE}
-             UNION ALL SELECT i.thread_id FROM orchestration_v2_projection_turn_items i
+             UNION ALL SELECT i.thread_id, json_extract(i.payload_json, '$.startedAt'),
+                 unixepoch(json_extract(i.payload_json, '$.startedAt')), 1
+               FROM orchestration_v2_projection_turn_items i
                WHERE i.type = 'link_request' AND i.status = 'waiting' AND NOT EXISTS (
                  SELECT 1 FROM orchestration_v2_projection_runs x
                  WHERE x.thread_id = i.thread_id AND x.status = 'completed'
                    AND x.requested_at > json_extract(i.payload_json, '$.startedAt'))"
-        ))?
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<_>>()?;
+    ))?;
+    let mut found = open.query([])?;
+    while let Some(r) = found.next()? {
+        let ask = Ask {
+            at: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            since: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            wakes: r.get(3)?,
+        };
+        asks.entry(r.get(0)?).or_default().push(ask);
+    }
 
     let mut kind = db.prepare(
         "SELECT type FROM orchestration_v2_projection_turn_items
@@ -282,7 +317,8 @@ fn read(db: &Connection) -> Result<Snapshot> {
     let rows: Vec<Row> = db
         .prepare(&format!(
             "SELECT subagent_id, thread_id, child_thread_id, substr(json_extract(payload_json, '$.title'), 1, {TITLE}),
-                        coalesce(provider_instance_id, provider), status, parent_node_id
+                        coalesce(provider_instance_id, provider), status, parent_node_id,
+                        coalesce(unixepoch(started_at), 0)
                  FROM orchestration_v2_projection_subagents
                  -- The same as: not ended, or changed in the last 20 seconds. But without a look at all rows.
                  WHERE rowid IN (
@@ -313,6 +349,7 @@ fn read(db: &Connection) -> Result<Snapshot> {
                     account: r.get(4)?,
                     act: Act::Think,
                     needs_you: false,
+                    since: r.get(7)?,
                     ended,
                 },
             })
@@ -327,7 +364,10 @@ fn read(db: &Connection) -> Result<Snapshot> {
         let mut intern = row.intern.clone();
         if let Some(child) = &row.child {
             intern.act = activity(child)?;
-            intern.needs_you = intern.ended.is_none() && asks.contains(child);
+            if let Some(asks) = asks.get(child).filter(|_| intern.ended.is_none()) {
+                intern.needs_you = true;
+                intern.since = asks.iter().map(|a| a.since).min().unwrap_or(0);
+            }
         }
         let boss = rows.iter().find(|b| b.intern.id == row.parent);
         let boss = boss.or_else(|| rows.iter().find(|b| b.child.as_ref() == Some(&row.thread)));
@@ -370,7 +410,13 @@ fn read(db: &Connection) -> Result<Snapshot> {
                       AND json_extract(t.payload_json, '$.limitRecovery.runId') = r.run_id
                       THEN strftime('%H:%M', json_extract(t.payload_json, '$.limitRecovery.resetAt'), 'localtime') END,
                     EXISTS (SELECT 1 FROM orchestration_v2_projection_runs q WHERE q.thread_id = t.thread_id
-                      AND q.status = 'queued' AND NOT coalesce(json_extract(q.payload_json, '$.queueHeld'), 0))
+                      AND q.status = 'queued' AND NOT coalesce(json_extract(q.payload_json, '$.queueHeld'), 0)),
+                    coalesce(unixepoch(r.requested_at), 0),
+                    -- You snoozed it, and it did not fail after that.
+                    coalesce(unixepoch(json_extract(t.payload_json, '$.snoozedUntil')) > unixepoch(), 0)
+                      AND NOT coalesce(r.status = 'failed'
+                        AND r.completed_at > coalesce(json_extract(t.payload_json, '$.snoozedAt'), ''), 0),
+                    coalesce(json_extract(t.payload_json, '$.snoozedAt'), '')
              FROM wanted CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = wanted.thread_id
              LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
                SELECT run_id FROM orchestration_v2_projection_runs x
@@ -382,7 +428,7 @@ fn read(db: &Connection) -> Result<Snapshot> {
                AND coalesce(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
              ORDER BY t.created_at, t.thread_id"
         ))?;
-    let wanted = interns.keys().chain(&asks).map(|id| format!("{id:?}")).collect::<Vec<_>>().join(",");
+    let wanted = interns.keys().chain(asks.keys()).map(|id| format!("{id:?}")).collect::<Vec<_>>().join(",");
     let mut people = vec![];
     let mut found = threads.query([format!("[{wanted}]")])?;
     while let Some(r) = found.next()? {
@@ -391,10 +437,16 @@ fn read(db: &Connection) -> Result<Snapshot> {
         let (status, running, unread): (String, bool, bool) = (r.get(3)?, r.get(4)?, r.get(6)?);
         let (settled, recent, job): (bool, bool, bool) = (r.get(7)?, r.get(8)?, r.get(9)?);
         let (nap, in_line): (Option<String>, bool) = (r.get(10)?, r.get(11)?);
-        let asked = asks.contains(&id);
-        let facts = Facts { status: &status, asked, running, settled, recent, unread, job, in_line, nap };
-        if let Some(state) = state(facts, &interns, || activity(&id))? {
-            people.push(Person { id, title: r.get(1)?, account: r.get(2)?, state, ended: r.get(5)?, interns });
+        let (ended, begun): (i64, i64) = (r.get(5)?, r.get(12)?);
+        let (snoozed, snoozed_at): (bool, String) = (r.get(13)?, r.get(14)?);
+        let asks = asks.get(&id).map_or(&[][..], |a| a);
+        let asked = asks.iter().map(|a| a.since).min();
+        let snoozed = snoozed && !asks.iter().any(|a| a.wakes || a.at > snoozed_at);
+        let facts = Facts { status: &status, asked, running, settled, snoozed, recent, unread, job, in_line, nap };
+        let since = if running { begun } else { ended };
+        if let Some((state, since)) = state(facts, since, &interns, || activity(&id))? {
+            let machine = String::new(); // `poll` knows it.
+            people.push(Person { id, title: r.get(1)?, account: r.get(2)?, state, since, machine, interns });
         }
     }
     Ok(Snapshot { people, ..Default::default() })
@@ -404,10 +456,12 @@ fn read(db: &Connection) -> Result<Snapshot> {
 pub struct Facts<'a> {
     /// How its last run ended.
     pub status: &'a str,
-    /// It has a question for you.
-    pub asked: bool,
+    /// It has a question for you, since this time.
+    pub asked: Option<i64>,
     pub running: bool,
     pub settled: bool,
+    /// You sent it to sleep in T3 Code, and nothing woke it up.
+    pub snoozed: bool,
     /// Its last run ended a short time ago.
     pub recent: bool,
     pub unread: bool,
@@ -419,23 +473,34 @@ pub struct Facts<'a> {
     pub nap: Option<String>,
 }
 
-/// The state of a thread, or none when it has no place in the office. `act` says what a running
-/// thread does.
-pub fn state(facts: Facts, interns: &[Intern], act: impl FnOnce() -> Result<Act>) -> Result<Option<State>> {
-    let Facts { status, asked, running, settled, recent, unread, job, in_line, nap } = facts;
-    Ok(Some(if (asked && (running || !settled)) || interns.iter().any(|i| i.needs_you) {
-        State::NeedsYou
-    } else if running {
+/// The state of a thread and when it began, or none when it has no place in the office. `since` is
+/// the time of its run, and `act` says what a running thread does.
+pub fn state(
+    facts: Facts,
+    since: i64,
+    interns: &[Intern],
+    act: impl FnOnce() -> Result<Act>,
+) -> Result<Option<(State, i64)>> {
+    let Facts { status, asked, running, settled, snoozed, recent, unread, job, in_line, nap } = facts;
+    let own = asked.filter(|_| !snoozed && (running || !settled));
+    if let Some(asked) = own.into_iter().chain(interns.iter().filter(|i| i.needs_you).map(|i| i.since)).min() {
+        return Ok(Some((State::NeedsYou, asked)));
+    }
+    let team = interns.iter().any(|i| i.ended.is_none());
+    if snoozed && status == "waiting" && !team {
+        return Ok(None); // It waits for an answer, and you said: later.
+    }
+    let state = if running {
         State::Working(act()?)
-    } else if interns.iter().any(|i| i.ended.is_none()) {
+    } else if team {
         State::Working(Act::Meet)
     } else if job {
         State::Working(Act::Wait)
-    } else if let Some(until) = nap.filter(|_| !settled) {
+    } else if let Some(until) = nap.filter(|_| !settled && !snoozed) {
         State::Napping(until)
     } else if in_line {
         State::Working(Act::Wait)
-    } else if settled || !recent {
+    } else if settled || snoozed || !recent {
         return Ok(None);
     } else {
         match status {
@@ -443,7 +508,8 @@ pub fn state(facts: Facts, interns: &[Intern], act: impl FnOnce() -> Result<Act>
             "failed" => State::Failed,
             _ => return Ok(None), // You stopped it: no need to tell you.
         }
-    }))
+    };
+    Ok(Some((state, since)))
 }
 
 /// Names and colours of the accounts, as set in T3 Code. Nothing else in its settings is used.
@@ -511,7 +577,7 @@ mod tests {
         assert_eq!(limit.pace(0), None);
     }
 
-    /// The columns that the queries use, with the names that T3 Code 0.1.15 gives them.
+    /// The columns that the queries use, with the names that T3 Code 0.1.17 gives them.
     const TABLES: &str = "
         CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, default_provider TEXT,
           provider_instance_id TEXT, created_at TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
@@ -520,7 +586,8 @@ mod tests {
         CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, parent_node_id TEXT,
           provider TEXT, child_thread_id TEXT, status TEXT, started_at TEXT, updated_at TEXT, payload_json TEXT,
           provider_instance_id TEXT);
-        CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, status TEXT);
+        CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, status TEXT,
+          kind TEXT, created_at TEXT);
         CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT);
         CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, run_id TEXT, ordinal INTEGER, type TEXT,
           status TEXT, payload_json TEXT);";
@@ -570,9 +637,12 @@ mod tests {
         }
 
         fn ask(&self, thread: &str, status: &str) {
-            self.0
-                .execute("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, ?)", [thread, status])
-                .unwrap();
+            self.ask_for(thread, status, "user_input", "-1 seconds");
+        }
+
+        fn ask_for(&self, thread: &str, status: &str, kind: &str, ago: &str) {
+            let sql = "INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, ?, ?, ?)";
+            self.0.execute(sql, [thread, status, kind, &self.time(ago)]).unwrap();
         }
 
         fn jobs(&self, thread: &str, jobs: &str) {
@@ -644,6 +714,51 @@ mod tests {
     }
 
     #[test]
+    fn who_is_snoozed_goes_home_until_something_new_happens() {
+        let d = Desk::new();
+        let nap = |until: &str| {
+            format!(r#"{{"snoozedAt":"{}","snoozedUntil":"{until}-01-01T00:00:00.000Z"}}"#, d.time("-10 minutes"))
+        };
+        let (asleep, over) = (nap("2999"), nap("2001"));
+        d.thread("done", "completed", "-5 minutes", &asleep);
+        d.thread("failed before", "failed", "-15 minutes", &asleep);
+        d.thread("asked before", "waiting", "-20 minutes", &asleep);
+        d.ask_for("asked before", "pending", "user_input", "-20 minutes");
+        for id in ["done", "failed before", "asked before"] {
+            assert_eq!(d.state(id), None, "{id}");
+        }
+        d.thread("works", "running", "-1 seconds", &asleep);
+        assert_eq!(d.state("works"), Some(State::Working(Act::Think)));
+        d.thread("failed after", "failed", "-5 minutes", &asleep);
+        assert_eq!(d.state("failed after"), Some(State::Failed));
+        d.thread("asked after", "waiting", "-20 minutes", &asleep);
+        d.ask_for("asked after", "pending", "user_input", "-5 minutes");
+        d.thread("permission", "waiting", "-20 minutes", &asleep);
+        d.ask_for("permission", "pending", "command", "-20 minutes");
+        for id in ["asked after", "permission"] {
+            assert_eq!(d.state(id), Some(State::NeedsYou), "{id}");
+        }
+        d.thread("awake", "completed", "-5 minutes", &over);
+        assert_eq!(d.state("awake"), Some(State::Done { unread: true }));
+    }
+
+    #[test]
+    fn a_state_knows_when_it_began() {
+        let d = Desk::new();
+        let now = crate::unix_now();
+        let ago = |id: &str| (now - d.person(id).unwrap().since + 30) / 60;
+        d.thread("busy", "running", "-5 minutes", "{}");
+        d.thread("done", "completed", "-7 minutes", "{}");
+        d.thread("asks", "running", "-9 minutes", "{}");
+        d.ask_for("asks", "pending", "user_input", "-3 minutes");
+        assert_eq!((ago("busy"), ago("done"), ago("asks")), (6, 7, 3), "a run starts one minute before");
+        d.thread("boss", "running", "-9 minutes", "{}");
+        d.intern("a", "boss", "root", "running", "-1 minutes");
+        d.ask_for("child-a", "pending", "user_input", "-2 minutes");
+        assert_eq!(ago("boss"), 2, "the question of its intern");
+    }
+
+    #[test]
     fn jobs_limits_and_queues() {
         let d = Desk::new();
         d.thread("job", "completed", "-5 hours", "{}");
@@ -712,7 +827,10 @@ mod tests {
         assert_eq!(first.accounts[0], Account { id: "a".into(), name: "Claude Home".into(), colour: 0xFF2563EB });
         assert_eq!(first.accounts[1].name, "grok");
         assert!(source.poll().unwrap().is_none(), "no write, so no new state");
-        t3.execute_batch("INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('x', 'pending')").unwrap();
+        t3.execute_batch(
+            "INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('x', 'pending', 'user_input', '')",
+        )
+        .unwrap();
         assert!(source.poll().unwrap().is_some());
         // What T3 Code does to compact its file: this fails when somebody has the file open.
         t3.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE; VACUUM").unwrap();

@@ -17,6 +17,7 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
             account: account.to_string(),
             act,
             needs_you: false,
+            since: unix - 60 * (title.len() as i64 % 9),
             ended: (t >= to).then_some(ok),
         })
     };
@@ -25,7 +26,8 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
         title: title.into(),
         account: account.to_string(),
         state,
-        ended: unix - 240,
+        since: unix - 240,
+        machine: String::new(),
         interns: interns.into_iter().flatten().collect(),
     };
     use Act::*;

@@ -279,27 +279,43 @@ pub fn text_w(s: &str) -> i32 {
 
 /// Text in the letters that the font has: accents go, emoji go.
 fn plain(s: &str) -> impl Iterator<Item = u8> + '_ {
-    s.chars().filter_map(|c| {
-        Some(match c {
-            ' '..='~' => c as u8,
-            'à'..='å' => b'a',
-            'ç' => b'c',
-            'è'..='ë' => b'e',
-            'ì'..='ï' => b'i',
-            'ñ' => b'n',
-            'ò'..='ö' | 'ø' => b'o',
-            'ù'..='ü' => b'u',
-            'À'..='Å' => b'A',
-            'È'..='Ë' => b'E',
-            'Ò'..='Ö' => b'O',
-            'Ù'..='Ü' => b'U',
-            '‘' | '’' => b'\'',
-            '“' | '”' => b'"',
-            '–' | '—' | '·' | '•' => b'-',
-            '\u{a0}' | '\n' | '\t' => b' ',
-            _ => return None,
+    let two = |a, b| [Some(a), Some(b)];
+    s.chars()
+        .flat_map(move |c| {
+            let one = match c {
+                ' '..='~' => c as u8,
+                'à'..='å' => b'a',
+                'ç' => b'c',
+                'Ç' => b'C',
+                'Ñ' => b'N',
+                'Ì'..='Ï' => b'I',
+                'ý' | 'ÿ' => b'y',
+                'Ý' => b'Y',
+                'è'..='ë' => b'e',
+                'ì'..='ï' => b'i',
+                'ñ' => b'n',
+                'ò'..='ö' | 'ø' => b'o',
+                'ù'..='ü' => b'u',
+                'À'..='Å' => b'A',
+                'È'..='Ë' => b'E',
+                'Ò'..='Ö' | 'Ø' => b'O',
+                'Ù'..='Ü' => b'U',
+                '‘' | '’' | '′' => b'\'',
+                '“' | '”' => b'"',
+                '–' | '—' | '−' | '‑' | '·' | '•' => b'-',
+                '×' => b'x',
+                '→' | '›' | '»' => b'>',
+                '←' | '‹' | '«' => b'<',
+                '…' => return two(b'.', b'.'),
+                'ß' => return two(b's', b's'),
+                'æ' => return two(b'a', b'e'),
+                'œ' => return two(b'o', b'e'),
+                '\u{a0}' | '\n' | '\t' => b' ',
+                _ => return [None; 2],
+            };
+            [Some(one), None]
         })
-    })
+        .flatten()
 }
 
 /// Break text into at most `lines` lines of `width` pixels; the last one ends in ".." when cut.
@@ -492,6 +508,7 @@ mod tests {
         assert!(wrap(title, 94, 2)[1].ends_with(".."));
         assert!(wrap("", 94, 2).is_empty());
         assert!(wrap("🎈🎈", 94, 2).is_empty());
+        assert_eq!(wrap("Größe → 3×4…", 94, 2), ["Grosse > 3x4.."]);
     }
 
     #[test]

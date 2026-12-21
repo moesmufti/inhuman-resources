@@ -2,7 +2,8 @@
 
 1. The program only looks. It opens T3 Code's state file read-only, and it has no network code.
    Do not add a server, a port, a hook or a write. For the linked machines it reads the copy
-   that the T3 Code app keeps on this Mac, as plain files (`src/far.rs`).
+   that the T3 Code app keeps on this Mac, as plain files (`src/far.rs`). A click on somebody only asks
+   macOS to open the `t3code://` link of that thread.
 2. Do not read the text of prompts, commands, files or answers. Titles, states and kinds are enough.
 3. Keep it lean: no new dependency when the standard library, SQLite or macOS can do it.
 4. Before you commit: `cargo test --release`, `cargo clippy --release`, and look at
@@ -20,8 +21,8 @@
    `env -i HOME="$HOME" PATH=/usr/bin:/bin open -g "/Applications/Inhuman Resources.app"`. A plain
    `open` from an agent gives the program the variables of the thread, and T3 Code stopped such a
    program some minutes after the turn.
-9. The office shows things with pictures, not with words. The only text is the card under the mouse,
-   `+N`, and an error.
+9. The office shows things with pictures, not with words. The only text is the card under the mouse
+   and an error.
    The batteries show levels and pace marks. Keep percentages on the card under the mouse.
 10. The office is for the corner of the eye, so it is calm. Nothing blinks, a thing that always moves
     changes about one time per second (`Office::second`), a game without players is off, and

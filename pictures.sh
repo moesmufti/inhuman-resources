@@ -23,10 +23,9 @@ part() { ffmpeg -loglevel error -y -i "$tmp/$2.png" -vf "crop=$3" "$out/$1.png";
 # The film: 12 seconds of a day in June.
 i=0
 while [ $i -lt 96 ]; do
-  after=$(awk -v i="$i" 'BEGIN { print 27 + i / 8 }')
-  "$bin" --demo --shot "$tmp/film$(printf %03d $i).png" --size 1600x900 --after "$after" --date 2026-06-10 --clock 14:30
+  echo "$(printf %03d $i) $(awk -v i="$i" 'BEGIN { print 27 + i / 8 }')"
   i=$((i + 1))
-done
+done | xargs -P 6 -L 1 sh -c '"$0" --demo --shot "$1/film$2.png" --size 1600x900 --after "$3" --date 2026-06-10 --clock 14:30' "$bin" "$tmp"
 ffmpeg -loglevel error -y -framerate 8 -i "$tmp/film%03d.png" -loop 0 -vf \
   "scale=800:450:flags=neighbor,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
   "$out/office.gif"

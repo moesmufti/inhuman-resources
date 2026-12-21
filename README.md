@@ -53,7 +53,8 @@ cargo run --release -- --demo
 
 ## Who is who
 
-Put the mouse on somebody to see the title, the account and what it does.
+Put the mouse on somebody to see the title, the account, what it does and for how long. Click, and
+T3 Code opens that thread: also the shortest way to who needs you.
 
 <img src="assets/readme/card.png" width="570" alt="A card above a person: the title of the thread, the account, and 'Leads the interns'">
 
@@ -64,7 +65,7 @@ Put the mouse on somebody to see the title, the account and what it does.
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/interns.png" width="170" alt=""></td>
-<td><b>Works.</b> One person per thread, and the shirt has the colour of its account in T3 Code. The monitor shows the kind of work: a terminal, an editor, files, a web page, a chat with you, a tool, a video call with the interns, a disk cleaner when it makes its context smaller, a screen saver when it thinks, and Pong when it waits. <b>Small teams.</b> Each intern floats on a balloon in the colour of its account. The string leads to its boss, who can also be an intern. A balloon pops when the work is done. If the work fails, it turns grey and flies away.</td>
+<td><b>Works.</b> One person per thread, and the shirt has the colour of its account in T3 Code. The monitor shows the kind of work: a terminal, an editor, files, a web page, a chat with you, a tool, a video call with the interns, a disk cleaner when it makes its context smaller, a screen saver when it thinks, and Pong when it waits. A laptop has a sticker for it on its back. <b>Small teams.</b> Each intern floats on a balloon in the colour of its account. The string leads to its boss, who can also be an intern. A balloon pops when the work is done. If the work fails, it turns grey and flies away.</td>
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/crowd.png" width="170" alt=""></td>
@@ -92,7 +93,8 @@ Put the mouse on somebody to see the title, the account and what it does.
 </tr>
 </table>
 
-People go home when you settle the thread in T3 Code, or after 4 hours.
+People go home when you settle the thread in T3 Code, or after 4 hours. A thread that you snooze goes
+home too. It comes back when the time is over, or when T3 Code wakes it for something new.
 
 ## Batteries in the lounge
 
@@ -187,7 +189,8 @@ So you see from the sofa if somebody needs you.
 
 ## Good to know
 
-- In the window, `f` is full screen.
+- In the window, `f` is full screen. The usual keys of a Mac work too.
+- A click opens a thread with its `t3code://` link. The program itself changes nothing in T3 Code.
 - A parcel next to the door: there is a newer version. Do `git pull` and `./app.sh`, and open the
   new app. The parcel comes after a `git fetch`. T3 Code can do that by itself: see `Git fetch
   interval` in its settings.
@@ -197,7 +200,7 @@ So you see from the sofa if somebody needs you.
 - It also shows the threads of your linked machines, as the T3 Code app shows them. The card says
   `on` and the name of the machine. The app must run for this. Such a person can be 10 seconds
   late, and the monitor does not show the kind of work.
-- The state file is internal to T3 Code (made for version 0.1.15), so an update of T3 Code can
+- The state file is internal to T3 Code (made for version 0.1.17), so an update of T3 Code can
   change it. The wall of the office then shows the error, and `src/feed.rs` holds all the queries.
   The copy of the linked machines is internal too: `src/far.rs` reads it, and shows nobody when it
   cannot.
@@ -207,7 +210,7 @@ So you see from the sofa if somebody needs you.
 
 ## Change it
 
-The program is small: about 5,400 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
+The program is small: about 6,500 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
 the rules of the house, for people and for agents.
 
 | File | Content |
