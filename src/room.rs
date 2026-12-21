@@ -3,6 +3,7 @@
 use std::f64::consts::TAU;
 
 use crate::draw::{Canvas, INK, Rgb, Sprite, WHITE, hash, mix};
+use crate::feed::Limit;
 use crate::office::{CORRIDOR, Half, Plan, Rest, Spot};
 use crate::season::Season;
 use crate::{props, screen};
@@ -70,7 +71,15 @@ const WINDOW: (i32, i32) = (40, 25);
 const LIGHT: Rgb = 0xFFF2CF8E;
 
 /// `used` are the places of somebody: those have a lamp on.
-pub fn paint(p: &Plan, art: &Art, sun: Sun, season: Season, used: &[Spot], parcel: Option<&Sprite>) -> Canvas {
+pub fn paint(
+    p: &Plan,
+    art: &Art,
+    sun: Sun,
+    season: Season,
+    used: &[Spot],
+    parcel: Option<&Sprite>,
+    limits: &[(Limit, Rgb)],
+) -> Canvas {
     let mut c = Canvas::new(p.w, p.h);
     let (light, floor) = (sun.light(), p.floor());
     planks(&mut c, floor, p.lounge_y);
@@ -162,6 +171,14 @@ pub fn paint(p: &Plan, art: &Art, sun: Sun, season: Season, used: &[Spot], parce
             Extra::Plant => c.blit(tall, x - 8, y - 32),
             Extra::Cactus => c.blit(cactus, x - 8, y - 32),
             _ => extra.paint(&mut c, x, y),
+        }
+    }
+
+    for tray in &p.trays {
+        tray.cabinet(&mut c);
+        for (i, x, y) in tray.glasses() {
+            let (limit, colour) = &limits[i];
+            crate::coffee::glass(&mut c, x, y, limit.glass, *colour, limit.left);
         }
     }
 

@@ -1,6 +1,7 @@
 //! A made-up working day, to see every situation without T3 Code.
 
-use crate::feed::{Account, Act, Intern, Person, Snapshot, State};
+use crate::coffee::Glass::*;
+use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State};
 
 const ACCOUNTS: [(&str, u32); 4] =
     [("Claude Home", 0xFF2563EB), ("Claude Work", 0xFFE03B3B), ("Codex", 0xFF16A34A), ("Grok", 0xFFF59E0B)];
@@ -47,6 +48,8 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
     let late = if t % 60.0 > 30.0 { Done { unread: true } } else { Working(Write) };
     // One that does a bit of everything.
     let any = [Edit, Shell, Files, Tool, Clean][(t / 6.0) as usize % 5];
+    let reset = |hours: i64| unix / 3600 * 3600 + hours * 3600;
+    let wake = crate::local(reset(1));
     Snapshot {
         people: vec![
             person("ann", "Login page: fix the redirect after a timeout", 0, Working(any), vec![]),
@@ -77,13 +80,32 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
             person("hal", "Label printer", 0, Done { unread: true }, vec![]),
             person("ivy", "Weekly report", 1, Done { unread: false }, vec![]),
             person("jo", "Import of the price list", 3, Failed, vec![]),
-            person("kim", "Translate the manual", 2, Napping("15:00".into()), vec![]),
+            person(
+                "kim",
+                "Translate the manual",
+                2,
+                Napping(format!("{:02}:{:02}", wake / 3600 % 24, wake / 60 % 60)),
+                vec![],
+            ),
         ],
         accounts: ACCOUNTS
             .iter()
             .enumerate()
             .map(|(i, (name, colour))| Account { id: i.to_string(), name: name.to_string(), colour: *colour })
             .collect(),
+        limits: [
+            (0, Cup, 82, 2),
+            (0, Pot, 61, 72),
+            (0, Syrup, 34, 72),
+            (1, Cup, 45, 3),
+            (1, Pot, 38, 48),
+            (1, Syrup, 0, 48),
+            (2, Cup, 0, 1),
+            (2, Pot, 53, 96),
+        ]
+        .into_iter()
+        .map(|(id, glass, left, hours)| Limit { account: id.to_string(), glass, left, reset: Some(reset(hours)) })
+        .collect(),
         newer: t > 45.0,
         problem: None,
     }

@@ -22,6 +22,7 @@
    program some minutes after the turn.
 9. The office shows things with pictures, not with words. The only text is the card under the mouse,
    `+N`, and an error.
+   The coffee counter also shows the percentage left in each glass.
 10. The office is for the corner of the eye, so it is calm. Nothing blinks, a thing that always moves
     changes about one time per second (`Office::second`), a game without players is off, and
     `Canvas::soften` takes the edge off all colours. Only who needs you is bright. Paint a thing that
@@ -34,3 +35,4 @@
     on the lock screen and only while somebody works: it must never stop the lock of an idle Mac.
 12. `src/season.rs` decides all that depends on the date. A new feast is a date and some small art there,
     and at most one thing in the lounge. Look at it with `--demo --shot FILE.png --date 2027-03-28`.
+13. Leave threads for this project open. Do not settle them automatically.

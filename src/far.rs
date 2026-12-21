@@ -5,7 +5,8 @@
 //! (IndexedDB), at most ten seconds old. This reads that copy as plain files: no network, no
 //! lock, no write. The store is a LevelDB folder with Snappy blocks, and a large value is a file
 //! of its own. From a list it takes what `feed` takes from the state file, and from the settings
-//! of a machine the names and the colours of its accounts.
+//! of a machine the names and the colours of its accounts. The settings also have the last
+//! usage limits that each provider reported, including those on this Mac.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -15,14 +16,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::{Connection, Result};
 
-use crate::feed::{self, Account, Act, Facts, Intern, LINGER, Person, TITLE};
+use crate::coffee::Glass;
+use crate::feed::{self, Account, Act, Facts, Intern, LINGER, Limit, Person, TITLE};
 
 /// Name, size and time of the files of the store: they change when the app writes.
 pub type Stamp = Vec<(OsString, u64, Option<SystemTime>)>;
 /// A record of the store: its key, its place in the order of the writes, and its value when
 /// the app did not delete it.
 type Record = (Vec<u8>, u64, Option<Vec<u8>>);
-type Seen = (Vec<Person>, Vec<Account>);
+type Seen = (Vec<Person>, Vec<Account>, Vec<Limit>);
 
 pub struct Far {
     /// The folder of the T3 Code app.
@@ -66,8 +68,8 @@ impl Far {
         stamp
     }
 
-    /// The people of the linked machines, and their accounts. Nobody when the T3 Code app does
-    /// not run: its copy is old then.
+    /// The people and accounts of the linked machines, and limits for all machines.
+    /// No data when the T3 Code app does not run: its copy is old then.
     pub fn read(&mut self) -> Seen {
         if !runs(&self.app) {
             return Seen::default();
@@ -83,13 +85,13 @@ impl Far {
         }
         // Time alone changes the state too.
         if self.made.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
-            self.seen = people(&self.documents).unwrap_or_default();
+            self.seen = people(&self.documents, &self.here).unwrap_or_default();
             self.made = Some(Instant::now());
         }
         self.seen.clone()
     }
 
-    /// The newest documents that have the id of a different machine as their key.
+    /// The newest documents for each machine.
     fn load(&mut self, stamp: &Stamp) -> Vec<(String, String)> {
         self.tables.retain(|name, _| stamp.iter().any(|s| &s.0 == name));
         let store = self.store();
@@ -126,7 +128,10 @@ impl Far {
         let mut documents = vec![];
         for (key, (_, value)) in &newest {
             let machine = wide(&key[6..], u16::from_be_bytes);
-            let Some(value) = value.as_deref().filter(|_| key[3] == 1 && machine != self.here) else { continue };
+            // Only the configuration store (4) matters here. Skip the large local thread list.
+            let Some(value) = value.as_deref().filter(|_| key[3] == 1 && (machine != self.here || key[2] == 4)) else {
+                continue;
+            };
             let files = [&key[..3], &[3], &key[4..]].concat();
             let files = newest.get(&files).and_then(|f| f.1.as_deref());
             documents.extend(self.document(key[1], value, files).map(|text| (machine, text)));
@@ -360,7 +365,23 @@ fn live(status: &str) -> bool {
     matches!(status, "preparing" | "starting" | "running" | "waiting")
 }
 
-fn people(documents: &[(String, String)]) -> Result<Seen> {
+// A provider can go quiet between checks. Stop showing the old reading after two hours or
+// at its reset, whichever comes first. A missing window says nothing about the amount left.
+const LIMITS: &str =
+    "SELECT json_extract(p.value, '$.instanceId'), json_extract(w.value, '$.kind'),
+            json_extract(w.value, '$.id'), json_extract(w.value, '$.label'),
+            json_extract(w.value, '$.usedPercent'), unixepoch(json_extract(w.value, '$.resetsAt')),
+            json_extract(w.value, '$.windowDurationMins')
+     FROM json_each(?1, '$.config.providers') p
+     CROSS JOIN json_each(p.value, '$.usageLimits.windows') w
+     WHERE p.type = 'object' AND json_extract(p.value, '$.enabled') = 1
+       AND unixepoch(json_extract(p.value, '$.usageLimits.checkedAt'))
+           BETWEEN unixepoch('now', '-2 hours') AND unixepoch('now', '+1 minute')
+       AND w.type = 'object' AND json_type(w.value, '$.usedPercent') IN ('integer', 'real')
+       AND json_extract(w.value, '$.usedPercent') BETWEEN 0 AND 100
+       AND (json_extract(w.value, '$.resetsAt') IS NULL OR unixepoch(json_extract(w.value, '$.resetsAt')) > unixepoch())";
+
+fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
     let db = Connection::open_in_memory()?;
     let mut threads = db.prepare(&format!(
         "SELECT json_extract(t.value, '$.id'), substr(json_extract(t.value, '$.title'), 1, {TITLE}),
@@ -397,13 +418,35 @@ fn people(documents: &[(String, String)]) -> Result<Seen> {
                 json_extract(value, '$.accentColor'), coalesce(json_extract(?1, '$.config.environment.label'), '')
          FROM json_each(?1, '$.config.providers')",
     )?;
-    let (mut people, mut accounts): Seen = Default::default();
+    let mut usage = db.prepare(LIMITS)?;
+    let (mut people, mut accounts, mut limits): Seen = Default::default();
     for (machine, text) in documents {
         if !db.query_row("SELECT json_valid(?1)", [text], |r| r.get::<_, bool>(0))? {
             continue;
         }
         // The id of the machine goes in front: two machines can have an account with the same id.
-        let account = |id: String| format!("{machine}/{id}");
+        let account = |id: String| if machine == here { id } else { format!("{machine}/{id}") };
+        let readings = usage.query_map([text], |r| {
+            let (kind, id, label): (String, String, String) = (r.get(1)?, r.get(2)?, r.get(3)?);
+            // Codex can call a weekly window "primary". Claude has multiple weekly windows.
+            let glass = match (kind.as_str(), id.as_str(), label.as_str()) {
+                ("session", "five_hour" | "go_rolling", _) => Glass::Cup,
+                ("session", _, "Session") if r.get::<_, Option<i64>>(6)? == Some(300) => Glass::Cup,
+                ("weekly", "seven_day_fable", _) | ("weekly", _, "Fable") => Glass::Syrup,
+                ("weekly", "seven_day" | "go_weekly", _) | ("weekly", _, "Weekly") => Glass::Pot,
+                ("monthly", "totalPercentUsed" | "go_monthly", _) | ("monthly", _, "Monthly") => Glass::Monthly,
+                _ => return Ok(None),
+            };
+            let used: f64 = r.get(4)?;
+            // Do not turn a fraction that remains into an empty glass.
+            let left = if used == 100.0 { 0 } else { (100.0 - used).round().max(1.0) as u8 };
+            Ok(Some(Limit { account: account(r.get(0)?), glass, left, reset: r.get(5)? }))
+        })?;
+        // A malformed usage window must not hide the rest of the office.
+        limits.extend(readings.filter_map(Result::ok).flatten());
+        if machine == here {
+            continue; // feed reads the local people and accounts.
+        }
         let found = settings.query_map([text], |r| {
             let (id, name, colour, label): (String, String, Option<String>, String) =
                 (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
@@ -468,7 +511,7 @@ fn people(documents: &[(String, String)]) -> Result<Seen> {
             }
         }
     }
-    Ok((people, accounts))
+    Ok((people, accounts, limits))
 }
 
 /// The interns of `boss` that work, and their interns. The list gives their number, but not for a
@@ -569,28 +612,82 @@ mod tests {
         let end = [varint(0), varint(0), varint(records.len()), varint(index.len() - 5)].concat();
         let table = [&records[..], &index, &end, &vec![0; 48 - end.len()]].concat();
         std::fs::write(far.store().join("000005.ldb"), table).unwrap();
-        let (people, _) = far.look();
+        let (people, _, _) = far.look();
         assert_eq!(people.len(), 1, "not the list of this Mac");
         assert_eq!((people[0].id.as_str(), &people[0].state), ("t", &State::Working(Act::Think)));
 
         // The log: a newer list, in two parts, and the settings of that machine.
-        let settings = r##"{"config":{"environment":{"label":"box"},"providers":[{"instanceId":"codex","displayName":"Codex","accentColor":"#2563eb"}]}}"##;
-        let writes = [(key(2, 1, THERE), list("queued")), (key(4, 1, THERE), value(settings))];
-        let mut group = [&7u64.to_le_bytes()[..], &2u32.to_le_bytes()].concat();
+        let settings = r##"{"config":{"environment":{"label":"box"},"providers":[
+            {"instanceId":"codex","displayName":"Codex","accentColor":"#2563eb","enabled":true,
+             "usageLimits":{"checkedAt":"NOW","windows":[
+                {"id":"primary","kind":"weekly","label":"Weekly","usedPercent":62}]}}]}}"##;
+        let config = value(&settings.replace("NOW", &now()));
+        let writes =
+            [(key(2, 1, THERE), list("queued")), (key(4, 1, THERE), config.clone()), (key(4, 1, HERE), config)];
+        let mut group = [&7u64.to_le_bytes()[..], &(writes.len() as u32).to_le_bytes()].concat();
         for (key, value) in &writes {
             group.extend([&[1][..], &part(key), &part(value)].concat());
         }
         let (first, last) = group.split_at(20);
         let head = |part: &[u8], kind: u8| [&[0; 4][..], &(part.len() as u16).to_le_bytes(), &[kind], part].concat();
         std::fs::write(far.store().join("000006.log"), [head(first, 2), head(last, 4)].concat()).unwrap();
-        let (people, accounts) = far.look();
+        let (people, accounts, limits) = far.look();
         assert_eq!(people[0].state, State::Working(Act::Wait), "the log is newer than the table");
         assert_eq!(people[0].account, format!("{THERE}/codex"));
         assert_eq!(
             accounts,
             [Account { id: people[0].account.clone(), name: "Codex on box".into(), colour: 0xFF2563EB }]
         );
+        let pot = |account| Limit { account, glass: Glass::Pot, left: 38, reset: None };
+        assert_eq!(limits, [pot(format!("{THERE}/codex")), pot("codex".into())]);
         std::fs::remove_dir_all(app).unwrap();
+    }
+
+    fn now() -> String {
+        Connection::open_in_memory().unwrap().query_row("SELECT datetime('now')", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn only_current_reported_limits_count() {
+        let config = r#"{"config":{"providers":[
+            {"instanceId":"a","enabled":true,"usageLimits":{"checkedAt":"NOW","windows":[
+                {"id":"five_hour","kind":"session","label":"Session","usedPercent":99.8},
+                {"id":"seven_day","kind":"weekly","label":"Weekly","usedPercent":41.2},
+                {"id":"seven_day_fable","kind":"weekly","label":"Fable","usedPercent":100,"resetsAt":"2100-01-01T00:00:00Z"},
+                {"id":"seven_day_other","kind":"weekly","label":"Other","usedPercent":100},
+                {"id":"monthly_spend","kind":"monthly","label":"Monthly spend","usedPercent":7}]}},
+            {"instanceId":"b","enabled":true,"usageLimits":{"checkedAt":"NOW","windows":[
+                {"id":"totalPercentUsed","kind":"monthly","label":"Overall","usedPercent":0},
+                {"id":"autoPercentUsed","kind":"monthly","label":"Cursor Models","usedPercent":8},
+                {"id":"primary","kind":"session","label":"Session","usedPercent":1,"windowDurationMins":60},
+                {"id":"primary","kind":"weekly","label":"Weekly","usedPercent":101},
+                {"id":"primary","kind":"weekly","label":"Weekly","usedPercent":"0"},
+                {"id":"primary","kind":"weekly","label":"Weekly","usedPercent":true},
+                {"id":"primary","kind":"weekly","label":"Weekly","usedPercent":10,"resetsAt":"2000-01-01"},
+                {"id":"primary","kind":"weekly","label":"Weekly","usedPercent":10,"resetsAt":"bad"}]}},
+            {"instanceId":"go","enabled":true,"usageLimits":{"checkedAt":"NOW","windows":[
+                {"id":"go_rolling","kind":"session","label":"Go session","usedPercent":10},
+                {"id":"go_weekly","kind":"weekly","label":"Go weekly","usedPercent":20},
+                {"id":"go_monthly","kind":"monthly","label":"Go monthly","usedPercent":30}]}},
+            {"instanceId":"c","enabled":false,"usageLimits":{"checkedAt":"NOW","windows":[
+                {"id":"primary","kind":"weekly","label":"Weekly","usedPercent":10}]}},
+            {"instanceId":"d","enabled":true,"usageLimits":{"checkedAt":"2000-01-01","windows":[
+                {"id":"primary","kind":"weekly","label":"Weekly","usedPercent":10}]}}
+        ]}}"#;
+        let (people, accounts, limits) = people(&[(HERE.into(), config.replace("NOW", &now()))], HERE).unwrap();
+        assert!(people.is_empty() && accounts.is_empty());
+        assert_eq!(
+            limits,
+            [
+                Limit { account: "a".into(), glass: Glass::Cup, left: 1, reset: None },
+                Limit { account: "a".into(), glass: Glass::Pot, left: 59, reset: None },
+                Limit { account: "a".into(), glass: Glass::Syrup, left: 0, reset: Some(4_102_444_800) },
+                Limit { account: "b".into(), glass: Glass::Monthly, left: 100, reset: None },
+                Limit { account: "go".into(), glass: Glass::Cup, left: 90, reset: None },
+                Limit { account: "go".into(), glass: Glass::Pot, left: 80, reset: None },
+                Limit { account: "go".into(), glass: Glass::Monthly, left: 70, reset: None },
+            ]
+        );
     }
 
     #[test]
@@ -630,7 +727,7 @@ mod tests {
             thread("v queue", "queued", r#","activityRunStatus":"running""#),
         ];
         let list = format!(r#"{{"snapshot":{{"threads":[{}]}}}}"#, threads.join(","));
-        let (people, accounts) = people(&[("m".into(), list), ("m".into(), "not a document".into())]).unwrap();
+        let (people, accounts, _) = people(&[("m".into(), list), ("m".into(), "not a document".into())], HERE).unwrap();
         let states: Vec<_> = people.iter().map(|p| (p.id.as_str(), p.state.clone())).collect();
         let works = |act| State::Working(act);
         let expected = [

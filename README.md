@@ -94,6 +94,21 @@ Put the mouse on somebody to see the title, the account and what it does.
 
 People go home when you settle the thread in T3 Code, or after 4 hours.
 
+## Coffee in the lounge
+
+<img src="assets/readme/coffee.png" width="600" alt="The blue Claude account has 82% left for this session, 61% for the week and 34% for Fable. The card shows the reset time.">
+
+Each account has a set in its shirt colour. The coffee level and number show the percentage **left**.
+The cup is for five hours. The pot is for the week, or the month for accounts such as Cursor.
+The syrup bottle shows the separate weekly limit for Claude Fable. An empty bottle can sit next
+to a full cup. Put the mouse on a glass to see the account, the limit and its local reset time
+when available.
+
+The office reads the last figures in the T3 Code app's local copy of provider settings (IndexedDB),
+including linked machines. It never asks a provider for usage. Only reported limits appear.
+A reading disappears at its reset or after two hours without an update. Close T3 Code and the
+counter disappears too.
+
 ## It knows what time it is
 
 The sky, the sun on the floor and the clock on the wall follow the real time of day. The sun rises
@@ -195,6 +210,7 @@ the rules of the house, for people and for agents.
 | `src/far.rs` | Reads the linked machines |
 | `src/office.rs` | Seats, walks, people, balloons, the card under the mouse |
 | `src/room.rs` | Wall, windows, desks, lounge, light |
+| `src/coffee.rs` | Coffee sets and the percentage left |
 | `src/screen.rs` | What the monitors show |
 | `src/props.rs` | Things on the desks, and the cat |
 | `src/draw.rs` | Pixels, font, how people look |

@@ -1,5 +1,6 @@
 //! Inhuman Resources: an office of all the agents that work in T3 Code.
 
+mod coffee;
 mod demo;
 mod draw;
 mod far;

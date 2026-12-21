@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use crate::coffee::{self, Glass, Tray};
 use crate::draw::{Canvas, INK, Look, Rgb, Sprite, WHITE, balloon, cut, hash, mix, text_w, wrap};
-use crate::feed::{Account, Act, Intern, Person, Snapshot, State, spare_colour};
+use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State, spare_colour};
 use crate::props::{self, Props};
 use crate::room::{self, Art, Sun};
 use crate::screen;
@@ -48,6 +49,8 @@ pub struct Plan {
     pub lounge_rows: i32,
     pub sofa_w: i32,
     sofa_h: i32,
+    pub trays: Vec<Tray>,
+    counter_slots: i32,
 }
 
 /// What there is to do at a place in the lounge.
@@ -83,6 +86,7 @@ pub enum Spot {
 struct Need {
     desks: i32,
     sofas: i32,
+    sets: Vec<usize>,
     tables: Vec<(usize, Rgb)>,
 }
 
@@ -112,9 +116,28 @@ impl Plan {
             if cols < 2 {
                 return None;
             }
+            let (cell_w, sofa_w) = ((w - CORRIDOR) / cols, (w - CORRIDOR) / lounge_cols);
+            // Fill the back of the last lounge row from the right. Only the first
+            // row of cabinets can share space with seats. Never split an account.
+            let (mut trays, mut row, mut right) = (Vec::new(), 0, w - 3);
+            let mut first: usize = need.sets.iter().sum();
+            for &count in need.sets.iter().rev() {
+                first -= count;
+                let mut tray = Tray { first, count, x: 0, y: 0 };
+                if right - tray.width() < CORRIDOR {
+                    row += 1;
+                    right = w - 3;
+                }
+                right -= tray.width();
+                tray.x = right;
+                tray.y = row;
+                trays.push(tray);
+            }
+            trays.reverse();
+            let counter_slots =
+                if trays.is_empty() { 0 } else { row * lounge_cols + lounge_cols - (right - CORRIDOR) / sofa_w };
             // Fill from the last desk backwards. A table must stay together on one row.
             // Keep the first row for ordinary desks, since it is against the wall.
-            let (cell_w, sofa_w) = ((w - CORRIDOR) / cols, (w - CORRIDOR) / lounge_cols);
             let mut tables = Vec::new();
             let mut reserved = 0;
             for &(benches, colour) in &need.tables {
@@ -135,14 +158,15 @@ impl Plan {
                 (regular + reserved + cols - 1) / cols
             };
             let lounge = |rows: i32| (h - TOP - LANE - rows * CELL_H) / SOFA_H;
+            let places = need.sofas.max(1) + counter_slots;
             let mut rows = rows_for(need.desks);
-            if lounge(rows) * lounge_cols < need.sofas.max(1) {
+            if lounge(rows) * lounge_cols < places {
                 return None;
             }
             // Keep spare desks only if nobody loses a place in the lounge.
             for spare in [2, 1] {
                 let more = rows_for(need.desks + spare);
-                if lounge(more) * lounge_cols >= need.sofas.max(1) {
+                if lounge(more) * lounge_cols >= places {
                     rows = more;
                     break;
                 }
@@ -155,6 +179,9 @@ impl Plan {
                 table.y = TOP + (rows - table.y) * row_h - 6;
             }
             let lounge_y = TOP + rows * row_h + LANE;
+            for tray in &mut trays {
+                tray.y = lounge_y + (lounge_rows - 1 - tray.y) * sofa_h + 2;
+            }
             let regular = cols * rows - reserved;
             Some(Self {
                 zoom,
@@ -170,6 +197,8 @@ impl Plan {
                 lounge_rows,
                 sofa_w,
                 sofa_h,
+                trays,
+                counter_slots,
             })
         };
         for z in (1..=16).rev() {
@@ -195,7 +224,7 @@ impl Plan {
     }
 
     pub fn sofas(&self) -> i32 {
-        self.lounge_cols * self.lounge_rows
+        self.lounge_cols * self.lounge_rows - self.counter_slots
     }
 
     /// Where the wall meets the floor: just behind the first desks.
@@ -239,8 +268,8 @@ impl Plan {
         let rest = plan[col as usize % plan.len()];
         // No place for the other half.
         match rest {
-            Chat(Left) | Tv(Left) if col + 1 == self.lounge_cols => Sofa,
-            Pong(Left) if col + 1 == self.lounge_cols => Arcade,
+            Chat(Left) | Tv(Left) if col + 1 == self.lounge_cols || i + 1 == self.sofas() => Sofa,
+            Pong(Left) if col + 1 == self.lounge_cols || i + 1 == self.sofas() => Arcade,
             _ => rest,
         }
     }
@@ -447,6 +476,7 @@ pub struct Office {
     art: Art,
     props: Props,
     accounts: HashMap<String, Account>,
+    limits: Vec<(Limit, Rgb)>,
     problem: Option<String>,
     steps: u64,
     /// Seconds since the start: the steps, in an f64 because an f32 stops to count after some weeks.
@@ -472,6 +502,7 @@ impl Office {
             art: Art::new(),
             props: Props::new(),
             accounts: HashMap::new(),
+            limits: vec![],
             problem: None,
             steps: 0,
             time: 0.0,
@@ -495,6 +526,18 @@ impl Office {
             self.room.w = 0; // Paint the room again.
         }
         self.accounts = news.accounts.into_iter().map(|a| (a.id.clone(), a)).collect();
+        let limits: Vec<_> = news
+            .limits
+            .into_iter()
+            .map(|limit| {
+                let colour = self.colour(&limit.account);
+                (limit, colour)
+            })
+            .collect();
+        if self.limits != limits {
+            self.room.w = 0;
+            self.limits = limits;
+        }
         let mut people: HashMap<String, Person> = HashMap::new();
         let mut order = vec![];
         for p in news.people {
@@ -559,7 +602,8 @@ impl Office {
     /// Give everybody a place: a desk to work, a sofa to rest. Who has a place keeps it.
     fn seat_all(&mut self) {
         let need = self.need();
-        let changed = self.plan.tables.iter().map(|t| (t.benches, t.colour)).ne(need.tables.iter().copied());
+        let changed = self.plan.trays.iter().map(|t| t.count).ne(need.sets.iter().copied())
+            || self.plan.tables.iter().map(|t| (t.benches, t.colour)).ne(need.tables.iter().copied());
         if changed || need.desks > self.plan.regular || need.sofas > self.plan.sofas() {
             let mut next = need;
             if next.sofas > self.plan.sofas() {
@@ -653,7 +697,8 @@ impl Office {
 
     /// Active interns always have a boss at a desk.
     fn need(&self) -> Need {
-        let mut need = Need::default();
+        let sets = self.limits.chunk_by(|a, b| a.0.account == b.0.account).map(|set| set.len()).collect();
+        let mut need = Need { sets, ..Need::default() };
         for w in self.workers.iter().filter(|w| !w.leaves()) {
             if wants_desk(&w.person.state) {
                 let benches = w.benches();
@@ -752,7 +797,7 @@ impl Office {
         let used: Vec<Spot> = places().filter(|s| self.workers.iter().any(|w| w.spot == Some(*s))).collect();
         if (self.room.w, sun, season) != (self.plan.w, self.sun, self.season) || used != self.used {
             let parcel = self.newer.then_some(&self.props.parcel);
-            self.room = room::paint(&self.plan, &self.art, sun, season, &used, parcel);
+            self.room = room::paint(&self.plan, &self.art, sun, season, &used, parcel, &self.limits);
             self.hat = season.hat().map(props::draw);
             (self.sun, self.season, self.used) = (sun, season, used);
         }
@@ -1189,6 +1234,25 @@ impl Office {
             let (top, end) = (w.y as i32 - size(w).1, w.y as i32 + size(w).2 + 1);
             return self.card(c, &w.person.title, &w.person.account, &note, (w.x as i32, top, end));
         }
+        for (i, gx, gy) in self.plan.trays.iter().flat_map(Tray::glasses) {
+            let (limit, _) = &self.limits[i];
+            let (name, height) = match limit.glass {
+                Glass::Cup => ("5 hours", 16),
+                Glass::Pot => ("Weekly", 28),
+                Glass::Syrup => ("Fable weekly", 32),
+                Glass::Monthly => ("Monthly", 28),
+            };
+            let bottom = gy + coffee::HEIGHT;
+            if (gx..gx + coffee::WIDTH).contains(&x) && (bottom - height..bottom).contains(&y) {
+                let title = format!("{name} - {}% left", limit.left);
+                let note = limit.reset.map_or_else(String::new, |at| {
+                    let local = crate::local(at);
+                    let (_, m, d) = crate::season::date(local.div_euclid(86400));
+                    format!("Resets {d:02}/{m:02} {:02}:{:02}", local / 3600 % 24, local / 60 % 60)
+                });
+                return self.card(c, &title, &limit.account, &note, (gx + coffee::WIDTH / 2, gy, bottom));
+            }
+        }
         let (px, py) = self.plan.parcel();
         if self.newer && over(px as f32, py as f32, (6, 11, 1)) {
             self.card(c, "A new version is ready", "Inhuman Resources", "Run ./app.sh", (px, py - 11, py + 2));
@@ -1199,6 +1263,8 @@ impl Office {
     fn card(&self, c: &mut Canvas, title: &str, account: &str, note: &str, (x, top, end): (i32, i32, i32)) {
         let lines = wrap(title, (c.w - 20).clamp(20, 150), 3);
         let name = self.accounts.get(account).map_or(account, |a| a.name.as_str());
+        let name = cut(name, (c.w - 32 - text_w(note)).max(12), false);
+        let name = name.as_str();
         let last = text_w(name) + 18 + text_w(note);
         let wide = lines.iter().map(|l| text_w(l)).max().unwrap_or(0).max(last) + 10;
         let high = lines.len() as i32 * 10 + 17;
@@ -1564,6 +1630,68 @@ mod tests {
                 assert!(card.px == expected.px, "card for {}", f.intern.id);
             }
         }
+    }
+
+    #[test]
+    fn coffee_stays_together_and_leaves_everyone_a_seat() {
+        let mut o = Office::new();
+        let mut snapshot = news((0..17).map(|i| person(&i.to_string(), State::Failed, vec![])).collect());
+        for id in 0..10 {
+            for glass in [Glass::Cup, Glass::Pot, Glass::Syrup] {
+                snapshot.limits.push(Limit { account: id.to_string(), glass, left: 100, reset: None });
+            }
+        }
+        o.update(snapshot.clone());
+        for (width, height) in [(1600, 900), (320, 240), (640, 960), (200, 190)] {
+            o.resize(width, height);
+            let plan = &o.plan;
+            assert_eq!(plan.trays.len(), 10);
+            assert!(plan.sofas() >= 17);
+            for (i, t) in plan.trays.iter().enumerate() {
+                assert_eq!((t.first, t.count), (3 * i, 3));
+                assert!(t.x >= CORRIDOR && t.x + t.width() <= plan.w);
+                assert!(t.y >= plan.lounge_y && t.y + coffee::HEIGHT + 10 <= plan.h);
+                for seat in 0..plan.sofas() {
+                    let (x, y) = plan.lounge(seat);
+                    assert!(y < t.y || x + plan.sofa_w / 2 <= t.x);
+                }
+            }
+            assert!(o.workers.iter().all(|w| matches!(w.spot, Some(Spot::Sofa(i)) if i < plan.sofas())));
+            o.paint(&mut Canvas::new(1, 1), 0);
+        }
+        snapshot.limits.clear();
+        o.update(snapshot);
+        assert!(o.plan.trays.is_empty());
+        assert_eq!(o.plan.counter_slots, 0);
+    }
+
+    #[test]
+    fn the_syrup_has_its_own_card_and_refills_without_moving_the_furniture() {
+        let mut o = Office::new();
+        o.resize(1600, 900);
+        let mut snapshot = crate::demo::at(9.0, 0);
+        snapshot.people.clear();
+        snapshot.limits[2].reset = None;
+        o.update(snapshot.clone());
+        let plan = o.plan.clone();
+        let (_, x, y) = plan.trays[0].glasses().nth(2).unwrap();
+        let blank = || Canvas::new(plan.w, plan.h);
+        let mut c = blank();
+        o.paint_notes(&mut c, 0);
+        assert!(c.px == blank().px);
+        o.mouse = Some(((x + 11) * plan.zoom, (y + 22) * plan.zoom));
+        o.paint_notes(&mut c, 0);
+        let mut expected = blank();
+        o.card(&mut expected, "Fable weekly - 34% left", "0", "", (x + 11, y, y + coffee::HEIGHT));
+        assert!(c.px == expected.px);
+        o.mouse = None;
+        o.paint(&mut c, 0);
+        snapshot.limits[2].left = 100;
+        o.update(snapshot);
+        let mut next = blank();
+        o.paint(&mut next, 0);
+        assert_eq!(o.plan, plan);
+        assert!(c.px != next.px);
     }
 
     #[test]

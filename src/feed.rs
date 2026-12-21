@@ -81,10 +81,20 @@ pub struct Account {
     pub colour: u32,
 }
 
+/// One spending window reported by T3 Code. Reset times are Unix seconds.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Limit {
+    pub account: String,
+    pub glass: crate::coffee::Glass,
+    pub left: u8,
+    pub reset: Option<i64>,
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Snapshot {
     pub people: Vec<Person>,
     pub accounts: Vec<Account>,
+    pub limits: Vec<Limit>,
     /// There is a newer version of this program.
     pub newer: bool,
     pub problem: Option<String>,
@@ -165,7 +175,8 @@ impl Source {
         // Settings that it cannot read cost the names and the colours, not the office.
         let settings = std::fs::read_to_string(&self.settings).unwrap_or_default();
         snapshot.accounts = accounts(&db, &settings).unwrap_or_default();
-        let (people, accounts) = self.far.read();
+        let (people, accounts, limits) = self.far.read();
+        snapshot.limits = limits;
         snapshot.people.extend(people);
         snapshot.accounts.extend(accounts);
         snapshot.newer = update::ready();
