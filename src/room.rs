@@ -174,12 +174,8 @@ pub fn paint(
         }
     }
 
-    for tray in &p.trays {
-        tray.cabinet(&mut c);
-        for (i, x, y) in tray.glasses() {
-            let (limit, colour) = &limits[i];
-            crate::coffee::glass(&mut c, x, y, limit.glass, *colour, limit.left);
-        }
+    for dock in &p.docks {
+        dock.paint(&mut c, limits);
     }
 
     // Night falls in the room too. Who is there has a lamp.

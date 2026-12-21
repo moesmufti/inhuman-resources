@@ -51,8 +51,8 @@ done
 # Who is who.
 shot card --date 2026-06-10 --clock 14:30 --mouse 726x220
 part card card 680:305:430:5
-shot coffee --date 2026-06-10 --clock 14:30 --mouse 1180x819
-part coffee coffee 720:284:875:614
+shot batteries --date 2026-06-10 --clock 14:30 --mouse 1390x835
+part batteries batteries 700:308:900:580
 part needs-you day 235:210:100:100
 part interns day 310:275:555:30
 part crowd day 500:250:1100:325

@@ -1,6 +1,6 @@
 //! A made-up working day, to see every situation without T3 Code.
 
-use crate::coffee::Glass::*;
+use crate::feed::Period::{Fable, Session, Weekly};
 use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State};
 
 const ACCOUNTS: [(&str, u32); 4] =
@@ -94,17 +94,23 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
             .map(|(i, (name, colour))| Account { id: i.to_string(), name: name.to_string(), colour: *colour })
             .collect(),
         limits: [
-            (0, Cup, 82, 2),
-            (0, Pot, 61, 72),
-            (0, Syrup, 34, 72),
-            (1, Cup, 45, 3),
-            (1, Pot, 38, 48),
-            (1, Syrup, 0, 48),
-            (2, Cup, 0, 1),
-            (2, Pot, 53, 96),
+            (0, Session, 82, 2),
+            (0, Weekly, 61, 72),
+            (0, Fable, 34, 72),
+            (1, Session, 45, 3),
+            (1, Weekly, 38, 48),
+            (1, Fable, 0, 48),
+            (2, Session, 0, 1),
+            (2, Weekly, 53, 96),
         ]
         .into_iter()
-        .map(|(id, glass, left, hours)| Limit { account: id.to_string(), glass, left, reset: Some(reset(hours)) })
+        .map(|(id, period, left, hours)| Limit {
+            account: id.to_string(),
+            period,
+            used: f64::from(100 - left),
+            reset: Some(reset(hours)),
+            minutes: Some(if period == Session { 300 } else { 10080 }),
+        })
         .collect(),
         newer: t > 45.0,
         problem: None,

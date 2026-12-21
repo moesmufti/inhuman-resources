@@ -94,20 +94,27 @@ Put the mouse on somebody to see the title, the account and what it does.
 
 People go home when you settle the thread in T3 Code, or after 4 hours.
 
-## Coffee in the lounge
+## Batteries in the lounge
 
-<img src="assets/readme/coffee.png" width="600" alt="The blue Claude account has 82% left for this session, 61% for the week and 34% for Fable. The card shows the reset time.">
+<img src="assets/readme/batteries.png" width="600" alt="The blue account has 34% of its Fable allowance left with 43% of the week to go. The pace is fast.">
 
-Each account has a set in its shirt colour. The coffee level and number show the percentage **left**.
-The cup is for five hours. The pot is for the week, or the month for accounts such as Cursor.
-The syrup bottle shows the separate weekly limit for Claude Fable. An empty bottle can sit next
-to a full cup. Put the mouse on a glass to see the account, the limit and its local reset time
-when available.
+Each account has a small charging dock in its shirt colour. The short battery shows the five-hour
+limit. The taller one shows the weekly limit. A gold cap marks the separate weekly limit for Claude
+Fable. The tallest battery shows a monthly limit.
+
+The charge shows **how much is left**. The mark beside it shows how much you would have left
+at an even pace. If half the week remains, the mark sits halfway up the weekly battery.
+An orange mark means you use the allowance too fast.
+
+Put the mouse on a battery to see the figures and local reset times for that account.
+As in T3 Code, a difference of up to five percentage points counts as even. Above the target
+you use less than planned (Slow), below it you use more (Fast). Without a reset time and a
+known duration, the office leaves out the pace mark.
 
 The office reads the last figures in the T3 Code app's local copy of provider settings (IndexedDB),
 including linked machines. It never asks a provider for usage. Only reported limits appear.
 A reading disappears at its reset or after two hours without an update. Close T3 Code and the
-counter disappears too.
+docks disappear too.
 
 ## It knows what time it is
 
@@ -210,7 +217,7 @@ the rules of the house, for people and for agents.
 | `src/far.rs` | Reads the linked machines |
 | `src/office.rs` | Seats, walks, people, balloons, the card under the mouse |
 | `src/room.rs` | Wall, windows, desks, lounge, light |
-| `src/coffee.rs` | Coffee sets and the percentage left |
+| `src/battery.rs` | Charging docks, pace marks and usage cards |
 | `src/screen.rs` | What the monitors show |
 | `src/props.rs` | Things on the desks, and the cat |
 | `src/draw.rs` | Pixels, font, how people look |

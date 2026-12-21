@@ -16,8 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::{Connection, Result};
 
-use crate::coffee::Glass;
-use crate::feed::{self, Account, Act, Facts, Intern, LINGER, Limit, Person, TITLE};
+use crate::feed::{self, Account, Act, Facts, Intern, LINGER, Limit, Period, Person, TITLE};
 
 /// Name, size and time of the files of the store: they change when the app writes.
 pub type Stamp = Vec<(OsString, u64, Option<SystemTime>)>;
@@ -429,18 +428,16 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
         let readings = usage.query_map([text], |r| {
             let (kind, id, label): (String, String, String) = (r.get(1)?, r.get(2)?, r.get(3)?);
             // Codex can call a weekly window "primary". Claude has multiple weekly windows.
-            let glass = match (kind.as_str(), id.as_str(), label.as_str()) {
-                ("session", "five_hour" | "go_rolling", _) => Glass::Cup,
-                ("session", _, "Session") if r.get::<_, Option<i64>>(6)? == Some(300) => Glass::Cup,
-                ("weekly", "seven_day_fable", _) | ("weekly", _, "Fable") => Glass::Syrup,
-                ("weekly", "seven_day" | "go_weekly", _) | ("weekly", _, "Weekly") => Glass::Pot,
-                ("monthly", "totalPercentUsed" | "go_monthly", _) | ("monthly", _, "Monthly") => Glass::Monthly,
+            let minutes = r.get::<_, i64>(6).ok();
+            let period = match (kind.as_str(), id.as_str(), label.as_str()) {
+                ("session", "five_hour" | "go_rolling", _) => Period::Session,
+                ("session", _, "Session") if minutes == Some(300) => Period::Session,
+                ("weekly", "seven_day_fable", _) | ("weekly", _, "Fable") => Period::Fable,
+                ("weekly", "seven_day" | "go_weekly", _) | ("weekly", _, "Weekly") => Period::Weekly,
+                ("monthly", "totalPercentUsed" | "go_monthly", _) | ("monthly", _, "Monthly") => Period::Monthly,
                 _ => return Ok(None),
             };
-            let used: f64 = r.get(4)?;
-            // Do not turn a fraction that remains into an empty glass.
-            let left = if used == 100.0 { 0 } else { (100.0 - used).round().max(1.0) as u8 };
-            Ok(Some(Limit { account: account(r.get(0)?), glass, left, reset: r.get(5)? }))
+            Ok(Some(Limit { account: account(r.get(0)?), period, used: r.get(4)?, reset: r.get(5)?, minutes }))
         })?;
         // A malformed usage window must not hide the rest of the office.
         limits.extend(readings.filter_map(Result::ok).flatten());
@@ -638,8 +635,8 @@ mod tests {
             accounts,
             [Account { id: people[0].account.clone(), name: "Codex on box".into(), colour: 0xFF2563EB }]
         );
-        let pot = |account| Limit { account, glass: Glass::Pot, left: 38, reset: None };
-        assert_eq!(limits, [pot(format!("{THERE}/codex")), pot("codex".into())]);
+        let weekly = |account| Limit { account, period: Period::Weekly, used: 62.0, reset: None, minutes: None };
+        assert_eq!(limits, [weekly(format!("{THERE}/codex")), weekly("codex".into())]);
         std::fs::remove_dir_all(app).unwrap();
     }
 
@@ -651,9 +648,9 @@ mod tests {
     fn only_current_reported_limits_count() {
         let config = r#"{"config":{"providers":[
             {"instanceId":"a","enabled":true,"usageLimits":{"checkedAt":"NOW","windows":[
-                {"id":"five_hour","kind":"session","label":"Session","usedPercent":99.8},
-                {"id":"seven_day","kind":"weekly","label":"Weekly","usedPercent":41.2},
-                {"id":"seven_day_fable","kind":"weekly","label":"Fable","usedPercent":100,"resetsAt":"2100-01-01T00:00:00Z"},
+                {"id":"five_hour","kind":"session","label":"Session","usedPercent":99.8,"windowDurationMins":300},
+                {"id":"seven_day","kind":"weekly","label":"Weekly","usedPercent":41.2,"windowDurationMins":10080},
+                {"id":"seven_day_fable","kind":"weekly","label":"Fable","usedPercent":100,"windowDurationMins":10080,"resetsAt":"2100-01-01T00:00:00Z"},
                 {"id":"seven_day_other","kind":"weekly","label":"Other","usedPercent":100},
                 {"id":"monthly_spend","kind":"monthly","label":"Monthly spend","usedPercent":7}]}},
             {"instanceId":"b","enabled":true,"usageLimits":{"checkedAt":"NOW","windows":[
@@ -676,16 +673,23 @@ mod tests {
         ]}}"#;
         let (people, accounts, limits) = people(&[(HERE.into(), config.replace("NOW", &now()))], HERE).unwrap();
         assert!(people.is_empty() && accounts.is_empty());
+        let limit = |account: &str, period, used, minutes, reset| Limit {
+            account: account.into(),
+            period,
+            used,
+            reset,
+            minutes,
+        };
         assert_eq!(
             limits,
             [
-                Limit { account: "a".into(), glass: Glass::Cup, left: 1, reset: None },
-                Limit { account: "a".into(), glass: Glass::Pot, left: 59, reset: None },
-                Limit { account: "a".into(), glass: Glass::Syrup, left: 0, reset: Some(4_102_444_800) },
-                Limit { account: "b".into(), glass: Glass::Monthly, left: 100, reset: None },
-                Limit { account: "go".into(), glass: Glass::Cup, left: 90, reset: None },
-                Limit { account: "go".into(), glass: Glass::Pot, left: 80, reset: None },
-                Limit { account: "go".into(), glass: Glass::Monthly, left: 70, reset: None },
+                limit("a", Period::Session, 99.8, Some(300), None),
+                limit("a", Period::Weekly, 41.2, Some(10080), None),
+                limit("a", Period::Fable, 100.0, Some(10080), Some(4_102_444_800)),
+                limit("b", Period::Monthly, 0.0, None, None),
+                limit("go", Period::Session, 10.0, None, None),
+                limit("go", Period::Weekly, 20.0, None, None),
+                limit("go", Period::Monthly, 30.0, None, None),
             ]
         );
     }

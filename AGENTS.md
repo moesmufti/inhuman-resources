@@ -22,7 +22,7 @@
    program some minutes after the turn.
 9. The office shows things with pictures, not with words. The only text is the card under the mouse,
    `+N`, and an error.
-   The coffee counter also shows the percentage left in each glass.
+   The batteries show levels and pace marks. Keep percentages on the card under the mouse.
 10. The office is for the corner of the eye, so it is calm. Nothing blinks, a thing that always moves
     changes about one time per second (`Office::second`), a game without players is off, and
     `Canvas::soften` takes the edge off all colours. Only who needs you is bright. Paint a thing that

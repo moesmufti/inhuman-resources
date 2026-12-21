@@ -81,13 +81,56 @@ pub struct Account {
     pub colour: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Period {
+    Session,
+    Weekly,
+    Fable,
+    Monthly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    Fast,
+    Even,
+    Slow,
+}
+
 /// One spending window reported by T3 Code. Reset times are Unix seconds.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Limit {
     pub account: String,
-    pub glass: crate::coffee::Glass,
-    pub left: u8,
+    pub period: Period,
+    pub used: f64,
     pub reset: Option<i64>,
+    pub minutes: Option<i64>,
+}
+
+impl Limit {
+    /// Only show zero when the allowance is exhausted.
+    pub fn left(&self) -> u8 {
+        if self.used >= 100.0 { 0 } else { (100.0 - self.used).round().max(1.0) as u8 }
+    }
+
+    /// The percentage left at an even pace and how actual use compares.
+    /// T3 Code allows five percentage points either way before rounding.
+    pub fn pace(&self, unix: i64) -> Option<(u8, Pace)> {
+        let seconds = self.reset?.checked_sub(unix)?;
+        let minutes = self.minutes?;
+        if seconds <= 0 || minutes <= 0 {
+            return None;
+        }
+        let target = (100.0 * seconds as f64 / (60.0 * minutes as f64)).min(100.0);
+        let difference = self.used - (100.0 - target);
+        let pace = if difference > 5.0 {
+            Pace::Fast
+        } else if difference < -5.0 {
+            Pace::Slow
+        } else {
+            Pace::Even
+        };
+        Some((target.round() as u8, pace))
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -432,6 +475,41 @@ pub fn spare_colour(id: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pace_uses_unrounded_percentages_on_both_sides() {
+        let limit = |used| Limit {
+            account: "a".into(),
+            period: Period::Session,
+            used,
+            reset: Some(18_000),
+            minutes: Some(300),
+        };
+        assert_eq!(limit(99.8).left(), 1);
+        assert_eq!(limit(100.0).left(), 0);
+        assert_eq!(limit(55.0).pace(9000), Some((50, Pace::Even)));
+        assert_eq!(limit(45.0).pace(9000), Some((50, Pace::Even)));
+        assert_eq!(limit(55.1).pace(9000), Some((50, Pace::Fast)));
+        assert_eq!(limit(44.9).pace(9000), Some((50, Pace::Slow)));
+        assert_eq!(limit(55.0).pace(8999), Some((50, Pace::Fast)));
+        assert_eq!(limit(45.0).pace(9001), Some((50, Pace::Slow)));
+        assert_eq!(limit(0.0).pace(-60), Some((100, Pace::Even)));
+    }
+
+    #[test]
+    fn pace_needs_a_current_reset_and_a_known_duration() {
+        let mut limit =
+            Limit { account: "a".into(), period: Period::Monthly, used: 50.0, reset: Some(600), minutes: None };
+        assert_eq!(limit.pace(0), None);
+        limit.minutes = Some(0);
+        assert_eq!(limit.pace(0), None);
+        limit.minutes = Some(20);
+        assert_eq!(limit.pace(0), Some((50, Pace::Even)));
+        assert_eq!(limit.pace(600), None);
+        assert_eq!(limit.pace(601), None);
+        limit.reset = None;
+        assert_eq!(limit.pace(0), None);
+    }
 
     /// The columns that the queries use, with the names that T3 Code 0.1.15 gives them.
     const TABLES: &str = "
