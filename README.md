@@ -179,7 +179,7 @@ So you see from the sofa if somebody needs you.
   built it from. It does not fetch.
 - It takes titles, states and kinds of activity. It does not use the text of prompts, commands,
   files or answers.
-- It is light: about 30 MB of memory and less than 1% of one processor core. It paints a small
+- It is light: up to 40 MB of memory, and about 1% of one processor core while agents work. It paints a small
   picture, and macOS scales it up. 12 times per second when somebody walks or a balloon comes or
   goes, 2 times per second in a calm office (4 with the mouse in the window), and never when
   nobody can see the window.
