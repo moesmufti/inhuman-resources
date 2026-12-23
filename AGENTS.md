@@ -13,16 +13,19 @@
 6. A query must use the indexes of T3 Code: its file is large, and the program reads it each second.
    Check a changed query with `EXPLAIN QUERY PLAN` on the real file, read-only. One read takes about
    2 ms.
-7. When T3 Code changes its state file, fix the queries and the test tables in `src/feed.rs`, and
+7. When T3 Code changes its state file, fix the queries and the test tables in `src/feed.rs` and
+   `src/tokens.rs` (an error there only hides the whiteboard, or it stops to count new turns), and
    the version in `README.md`. When it changes the copy of the linked machines, fix `src/far.rs`.
+   When it changes the files with its token count, fix `src/tokens.rs`. Its total must be the sum of all
+   days on the Usage page, just after you open that page. Accounts that are gone still count here.
 8. When the program is installed in `/Applications`, do this after a change, and after the push (or
    the office shows the parcel of a new version for its own change): run `./app.sh`, stop
    the program, copy the new bundle there with `ditto`, and open it again with
    `env -i HOME="$HOME" PATH=/usr/bin:/bin open -g "/Applications/Inhuman Resources.app"`. A plain
    `open` from an agent gives the program the variables of the thread, and T3 Code stopped such a
    program some minutes after the turn.
-9. The office shows things with pictures, not with words. The only text is the card under the mouse
-   and an error.
+9. The office shows things with pictures, not with words. The only text is the card under the mouse,
+   an error, and the two figures on the whiteboard.
    The batteries show levels and pace marks. Keep percentages on the card under the mouse.
 10. The office is for the corner of the eye, so it is calm. Nothing blinks, a thing that always moves
     changes about one time per second (`Office::second`), a game without players is off, and

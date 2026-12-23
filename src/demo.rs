@@ -2,6 +2,7 @@
 
 use crate::feed::Period::{Fable, Session, Weekly};
 use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State};
+use crate::tokens::Tokens;
 
 const ACCOUNTS: [(&str, u32); 4] =
     [("Claude Home", 0xFF2563EB), ("Claude Work", 0xFFE03B3B), ("Codex", 0xFF16A34A), ("Grok", 0xFFF59E0B)];
@@ -114,6 +115,11 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
             minutes: Some(if period == Session { 300 } else { 10080 }),
         })
         .collect(),
+        tokens: Some(Tokens {
+            day: 1_284_000_000 + t as u64 * 2_000_000,
+            all: 48_600_000_000,
+            since: unix - 200 * 86400,
+        }),
         newer: t > 45.0,
         problem: None,
     }

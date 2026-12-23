@@ -1,6 +1,7 @@
 //! Inhuman Resources: an office of all the agents that work in T3 Code.
 
 mod battery;
+mod board;
 mod demo;
 mod draw;
 mod far;
@@ -12,6 +13,7 @@ mod props;
 mod room;
 mod screen;
 mod season;
+mod tokens;
 mod update;
 #[cfg(target_os = "macos")]
 mod window;

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rusqlite::{Connection, OpenFlags, Result};
 
 use crate::far::{self, Far};
+use crate::tokens::{Counter, Tokens};
 use crate::update;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -142,6 +143,8 @@ pub struct Snapshot {
     pub people: Vec<Person>,
     pub accounts: Vec<Account>,
     pub limits: Vec<Limit>,
+    /// How many tokens the work took, when T3 Code counted them.
+    pub tokens: Option<Tokens>,
     /// There is a newer version of this program.
     pub newer: bool,
     pub problem: Option<String>,
@@ -199,6 +202,7 @@ pub struct Source {
     state: PathBuf,
     settings: PathBuf,
     far: Far,
+    counter: Counter,
     stamps: ([Stamp; 2], far::Stamp),
     read_at: Option<Instant>,
 }
@@ -209,6 +213,7 @@ impl Source {
             state: home.join("statev2.sqlite"),
             settings: home.join("settings.json"),
             far: Far::new(home),
+            counter: Counter::new(home),
             stamps: Default::default(),
             read_at: None,
         }
@@ -225,6 +230,7 @@ impl Source {
             return Ok(None);
         }
         self.read_at = None;
+        self.counter.look(crate::unix_now());
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(&self.state, flags)?;
         // As a statement: the call for this needs a newer SQLite than the other calls.
@@ -238,6 +244,7 @@ impl Source {
         snapshot.limits = limits;
         snapshot.people.extend(people);
         snapshot.accounts.extend(accounts);
+        snapshot.tokens = self.counter.read(&db, crate::unix_now());
         snapshot.newer = update::ready();
         (self.stamps, self.read_at) = (stamps, Some(Instant::now()));
         Ok(Some(snapshot))

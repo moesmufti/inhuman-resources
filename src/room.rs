@@ -6,7 +6,8 @@ use crate::draw::{Canvas, INK, Rgb, Sprite, WHITE, hash, mix};
 use crate::feed::{Act, Limit};
 use crate::office::{CORRIDOR, Half, Plan, Rest, Spot};
 use crate::season::Season;
-use crate::{props, screen};
+use crate::tokens::Tokens;
+use crate::{board, props, screen};
 
 pub struct Art {
     desk: Sprite,
@@ -74,11 +75,11 @@ const LIGHT: Rgb = 0xFFF2CF8E;
 pub fn paint(
     p: &Plan,
     art: &Art,
-    sun: Sun,
-    season: Season,
+    (sun, season): (Sun, Season),
     used: &[Spot],
     parcel: Option<&Sprite>,
     limits: &[(Limit, Rgb)],
+    tokens: Option<&Tokens>,
 ) -> Canvas {
     let mut c = Canvas::new(p.w, p.h);
     let (light, floor) = (sun.light(), p.floor());
@@ -179,6 +180,9 @@ pub fn paint(
 
     for dock in &p.docks {
         dock.paint(&mut c, limits);
+    }
+    if let (Some(at), Some(tokens)) = (p.board, tokens) {
+        board::paint(&mut c, at, &board::figures(tokens));
     }
 
     // Night falls in the room too. Who is there has a lamp.

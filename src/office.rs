@@ -3,12 +3,14 @@
 use std::collections::{HashMap, VecDeque};
 
 use crate::battery::{self, Dock};
+use crate::board;
 use crate::draw::{Canvas, INK, Look, Rgb, Sprite, WHITE, balloon, cut, hash, mix, text_w, wrap};
 use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State, spare_colour};
 use crate::props::{self, Props};
 use crate::room::{self, Art, Sun};
 use crate::screen;
 use crate::season::Season;
+use crate::tokens::Tokens;
 
 pub const CORRIDOR: i32 = 30;
 const CELL_W: i32 = 84;
@@ -51,6 +53,8 @@ pub struct Plan {
     pub sofa_w: i32,
     sofa_h: i32,
     pub docks: Vec<Dock>,
+    /// The left top of the whiteboard.
+    pub board: Option<(i32, i32)>,
     dock_slots: i32,
 }
 
@@ -88,6 +92,7 @@ struct Need {
     desks: i32,
     sofas: i32,
     sets: Vec<usize>,
+    board: bool,
     tables: Vec<(usize, Rgb)>,
 }
 
@@ -135,8 +140,21 @@ impl Plan {
                 docks.push(dock);
             }
             docks.reverse();
-            let dock_slots =
-                if docks.is_empty() { 0 } else { row * lounge_cols + lounge_cols - (right - CORRIDOR) / sofa_w };
+            // The whiteboard stands to the left of them.
+            let mut board = None;
+            if need.board {
+                if right - board::WIDTH - 5 < CORRIDOR {
+                    row += 1;
+                    right = w - 3;
+                }
+                right -= board::WIDTH + 5;
+                board = Some((right, row));
+            }
+            let dock_slots = if docks.is_empty() && board.is_none() {
+                0
+            } else {
+                row * lounge_cols + lounge_cols - (right - CORRIDOR) / sofa_w
+            };
             // Fill from the last desk backwards. A table must stay together on one row.
             // Keep the first row for ordinary desks, since it is against the wall.
             let mut tables = Vec::new();
@@ -180,9 +198,11 @@ impl Plan {
                 table.y = TOP + (rows - table.y) * row_h - 6;
             }
             let lounge_y = TOP + rows * row_h + LANE;
+            let stand = |row: i32, high: i32| lounge_y + (lounge_rows - 1 - row) * sofa_h + SOFA_H - high - 4;
             for dock in &mut docks {
-                dock.y = lounge_y + (lounge_rows - 1 - dock.y) * sofa_h + SOFA_H - battery::HEIGHT - 4;
+                dock.y = stand(dock.y, battery::HEIGHT);
             }
+            let board = board.map(|(x, row)| (x, stand(row, board::HEIGHT)));
             let regular = cols * rows - reserved;
             Some(Self {
                 zoom,
@@ -199,6 +219,7 @@ impl Plan {
                 sofa_w,
                 sofa_h,
                 docks,
+                board,
                 dock_slots,
             })
         };
@@ -483,6 +504,7 @@ pub struct Office {
     props: Props,
     accounts: HashMap<String, Account>,
     limits: Vec<(Limit, Rgb)>,
+    tokens: Option<Tokens>,
     problem: Option<String>,
     steps: u64,
     /// Seconds since the start: the steps, in an f64 because an f32 stops to count after some weeks.
@@ -509,6 +531,7 @@ impl Office {
             props: Props::new(),
             accounts: HashMap::new(),
             limits: vec![],
+            tokens: None,
             problem: None,
             steps: 0,
             time: 0.0,
@@ -544,6 +567,10 @@ impl Office {
             self.room.w = 0;
             self.limits = limits;
         }
+        if self.tokens.as_ref().map(board::figures) != news.tokens.as_ref().map(board::figures) {
+            self.room.w = 0;
+        }
+        self.tokens = news.tokens;
         let mut people: HashMap<String, Person> = HashMap::new();
         let mut order = vec![];
         for p in news.people {
@@ -608,7 +635,8 @@ impl Office {
     /// Give everybody a place: a desk to work, a sofa to rest. Who has a place keeps it.
     fn seat_all(&mut self) {
         let need = self.need();
-        let changed = self.plan.docks.iter().map(|t| t.count).ne(need.sets.iter().copied())
+        let changed = self.plan.board.is_some() != need.board
+            || self.plan.docks.iter().map(|t| t.count).ne(need.sets.iter().copied())
             || self.plan.tables.iter().map(|t| (t.benches, t.colour)).ne(need.tables.iter().copied());
         if changed || need.desks > self.plan.regular || need.sofas > self.plan.sofas() {
             let mut next = need;
@@ -704,7 +732,7 @@ impl Office {
     /// Active interns always have a boss at a desk.
     fn need(&self) -> Need {
         let sets = self.limits.chunk_by(|a, b| a.0.account == b.0.account).map(|set| set.len()).collect();
-        let mut need = Need { sets, ..Need::default() };
+        let mut need = Need { sets, board: self.tokens.is_some(), ..Need::default() };
         for w in self.workers.iter().filter(|w| !w.leaves()) {
             if wants_desk(&w.person.state) {
                 let benches = w.benches();
@@ -803,7 +831,8 @@ impl Office {
         let used: Vec<Spot> = places().filter(|s| self.workers.iter().any(|w| w.spot == Some(*s))).collect();
         if (self.room.w, sun, season) != (self.plan.w, self.sun, self.season) || used != self.used {
             let parcel = self.newer.then_some(&self.props.parcel);
-            self.room = room::paint(&self.plan, &self.art, sun, season, &used, parcel, &self.limits);
+            self.room =
+                room::paint(&self.plan, &self.art, (sun, season), &used, parcel, &self.limits, self.tokens.as_ref());
             self.hat = season.hat().map(props::draw);
             (self.sun, self.season, self.used) = (sun, season, used);
         }
@@ -1275,6 +1304,11 @@ impl Office {
                 let name = self.accounts.get(account).map_or(account, |a| &a.name);
                 return dock.card(c, &self.limits, name, selected, unix);
             }
+        }
+        if let (Some(at), Some(tokens)) = (self.plan.board, &self.tokens)
+            && board::hit(at, (x, y))
+        {
+            return board::card(c, at, tokens);
         }
         let (px, py) = self.plan.parcel();
         if self.newer && within((x, y), (px, py), (6, 11, 1)) {
@@ -1767,6 +1801,46 @@ mod tests {
         o.paint(&mut next, 0);
         assert_eq!(o.plan, plan);
         assert!(c.px != next.px);
+    }
+
+    #[test]
+    fn the_whiteboard_has_its_own_place_and_a_card() {
+        let mut o = Office::new();
+        let mut snapshot = crate::demo::at(9.0, 0);
+        o.update(snapshot.clone());
+        for (width, height) in [(1600, 900), (320, 240), (640, 960), (200, 190), (3440, 1440)] {
+            o.resize(width, height);
+            let (plan, (x, y)) = (&o.plan, o.plan.board.unwrap());
+            assert!(x >= CORRIDOR && y >= plan.lounge_y && y + board::HEIGHT <= plan.h);
+            let row = |top: i32, high: i32| y < top + high && top < y + board::HEIGHT;
+            assert!(
+                plan.docks.iter().all(|d| !row(d.y, battery::HEIGHT) || x + board::WIDTH < d.x || d.x + d.width() < x)
+            );
+            for seat in 0..plan.sofas() {
+                let (sx, sy) = plan.lounge(seat);
+                assert!(sy < y || sx + plan.sofa_w / 2 <= x, "{width}x{height}: seat {seat}");
+            }
+        }
+        o.resize(1600, 900);
+        let (plan, mut c) = (o.plan.clone(), Canvas::new(1, 1));
+        o.paint(&mut c, 0);
+        let before = c.px.clone();
+        snapshot.tokens.as_mut().unwrap().day += 1000;
+        o.update(snapshot.clone());
+        assert_eq!(o.room.w, plan.w, "the same figures: no new paint");
+        snapshot.tokens.as_mut().unwrap().day += 100_000_000;
+        o.update(snapshot.clone());
+        o.paint(&mut c, 0);
+        assert!(o.plan == plan && c.px != before);
+        let (x, y) = plan.board.unwrap();
+        o.mouse = Some(((x + 9) * plan.zoom, (y + 9) * plan.zoom));
+        let (mut actual, mut expected) = (Canvas::new(plan.w, plan.h), Canvas::new(plan.w, plan.h));
+        o.paint_notes(&mut actual, 0);
+        board::card(&mut expected, (x, y), &snapshot.tokens.unwrap());
+        assert!(actual.px == expected.px);
+        snapshot.tokens = None;
+        o.update(snapshot);
+        assert_eq!(o.plan.board, None);
     }
 
     #[test]
