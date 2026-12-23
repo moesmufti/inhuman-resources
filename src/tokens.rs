@@ -4,7 +4,8 @@
 //! state: a time and some numbers for each answer, without any text. This adds them up as that page
 //! does. After the last visit to the page, it adds the turns that ended since then, from the state
 //! file. Older turns do not count from there: T3 Code before December 2026 gave some of them the
-//! total of all turns before it.
+//! total of all turns before it. The linked machines count for themselves, and `far` reads what the
+//! app got from them: a number for each day.
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -27,6 +28,27 @@ pub struct Tokens {
     pub all: u64,
     /// The time of the first ones, in Unix seconds.
     pub since: i64,
+}
+
+/// Tokens of a linked machine, and the time in which it spent them.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Spent {
+    pub from: i64,
+    pub to: i64,
+    pub tokens: u64,
+}
+
+impl Spent {
+    /// The part of them after this moment. It does not know more than the time of all of them.
+    fn after(&self, start: i64) -> u64 {
+        match self.to - self.from {
+            _ if self.to <= start => 0,
+            long if self.from < start && long > 0 => {
+                (self.tokens as f64 * (self.to - start) as f64 / long as f64) as u64
+            }
+            _ => self.tokens,
+        }
+    }
 }
 
 /// A number as somebody writes it on a board: three digits and a letter.
@@ -83,11 +105,18 @@ impl Counter {
         }
     }
 
-    /// The count and the turns after it. None until T3 Code counted for the first time.
-    pub fn read(&mut self, db: &Connection, now: i64) -> Option<Tokens> {
+    /// The count, the turns after it, and what the linked machines spent. None until T3 Code counted
+    /// for the first time.
+    pub fn read(&mut self, db: &Connection, now: i64, far: &[Spent]) -> Option<Tokens> {
         if self.read_at.is_none() {
             // A turn that it cannot read costs the board, not the office.
             self.last = self.count.as_ref().and_then(|c| total(c, db, now).ok());
+            for spent in far {
+                let Some(tokens) = &mut self.last else { break };
+                tokens.all += spent.tokens;
+                tokens.day += spent.after(now - DAY);
+                tokens.since = tokens.since.min(spent.from);
+            }
             self.read_at = Some(Instant::now());
         }
         self.last
@@ -190,15 +219,10 @@ fn total(count: &Count, db: &Connection, now: i64) -> Result<Tokens> {
     )?;
     let mut rows = turns.query([count.until])?;
     while let Some(r) = rows.next()? {
-        let (from, to, all): (i64, i64, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let turn = Spent { from: r.get(0)?, to: r.get(1)?, tokens: r.get::<_, i64>(2)?.max(0) as u64 };
         // T3 Code counted the first part of a turn that ran at that moment, so take the part after it.
-        let after = |start: i64| match to - from {
-            _ if to <= start => 0,
-            long if from < start && long > 0 => (all.max(0) as f64 * (to - start) as f64 / long as f64) as u64,
-            _ => all.max(0) as u64,
-        };
-        tokens.all += after(count.until);
-        tokens.day += after(count.until.max(now - DAY));
+        tokens.all += turn.after(count.until);
+        tokens.day += turn.after(count.until.max(now - DAY));
     }
     Ok(tokens)
 }
@@ -437,7 +461,7 @@ mod tests {
         );
         let mut counter = Counter::new(&home);
         counter.look(NOW);
-        let tokens = counter.read(&turns(&[]), NOW);
+        let tokens = counter.read(&turns(&[]), NOW, &[]);
         assert_eq!(tokens, Some(Tokens { day: 5_301_000, all: 5_321_110, since: NOW - 9 * DAY }));
         std::fs::remove_dir_all(home).unwrap();
     }
@@ -463,9 +487,24 @@ mod tests {
         db.execute("INSERT INTO orchestration_v2_projection_provider_turns SELECT thread_id, started_at, completed_at,
                       json_set(payload_json, '$.nativeTurnRef.driver', 'cursor') FROM orchestration_v2_projection_provider_turns", []).unwrap();
         counter.look(NOW);
-        assert_eq!(counter.read(&db, NOW), tokens);
+        assert_eq!(counter.read(&db, NOW, &[]), tokens);
         db.execute_batch("DELETE FROM orchestration_v2_projection_provider_turns").unwrap();
-        assert_eq!(counter.read(&db, NOW), tokens, "not again within half a minute");
+        assert_eq!(counter.read(&db, NOW, &[]), tokens, "not again within half a minute");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_linked_machines_come_on_top() {
+        let scan = format!(r#"{{"files":{{{}}}}}"#, file("one", &[answer(60, "\"a\"", [1, 0, 0, 0])]));
+        let home = home("far", NOW, &[("usage-scan-cache-v21.json", &scan)]);
+        let spent = |from: i64, to: i64, tokens| Spent { from: NOW - from, to: NOW - to, tokens };
+        // An old day, a day of which a quarter is in the last 24 hours, and the part of today until the count.
+        let far =
+            [spent(9 * DAY, 8 * DAY, 1_000_000), spent(DAY * 7 / 4, DAY * 3 / 4, 40_000), spent(DAY * 3 / 4, 0, 500)];
+        let mut counter = Counter::new(&home);
+        counter.look(NOW);
+        let tokens = counter.read(&turns(&[]), NOW, &far);
+        assert_eq!(tokens, Some(Tokens { day: 10_501, all: 1_040_501, since: NOW - 9 * DAY }));
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -479,7 +518,7 @@ mod tests {
             let home = home(name, NOW, files);
             let mut counter = Counter::new(&home);
             counter.look(NOW);
-            assert_eq!(counter.read(&turns(&[]), NOW), None, "{name}");
+            assert_eq!(counter.read(&turns(&[]), NOW, &[]), None, "{name}");
             std::fs::remove_dir_all(home).unwrap();
         }
     }

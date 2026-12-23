@@ -122,14 +122,20 @@ docks disappear too.
 
 <img src="assets/readme/board.png" width="500" alt="A whiteboard with a clock and 1.30B, and below it the sign for infinity and 48.6B. The card says: last 24 hours, all time, and since when.">
 
-The score of the office, in tokens. Next to the clock: **the last 24 hours**. Next to the ∞: **all
-time**. Put the mouse on the board to see since when. As on the Usage page of T3 Code, a token that
-comes from the cache counts too.
+The score of the office, in tokens, with all linked machines. Next to the clock: **the last 24
+hours**. Next to the ∞: **all time**. Put the mouse on the board to see since when. As on the Usage
+page of T3 Code, a token that comes from the cache counts too.
 
 T3 Code counts the tokens when you open its Usage page. The board starts with that count, and adds
 each turn of a thread on this Mac when it ends. So the board comes after your first visit to that
-page. A new visit adds the rest, such as the work outside T3 Code. The board does not count linked
-machines, OpenCode and Antigravity. An account that you removed still counts.
+page. A new visit adds the rest, such as the work outside T3 Code. The board does not count
+OpenCode and Antigravity on this Mac. An account that you removed still counts.
+
+For a linked machine, the board has what the T3 Code app got from it at your last visit to that page:
+a number for each day. So its new work comes at your next visit, and of yesterday the board takes the
+part that is in the last 24 hours, as if the work of a day goes on all day. An account that two
+machines report counts one time. The app keeps these numbers for 30 days at most, so visit the page
+once in a while.
 
 T3 Code keeps its count for 92 days, and "all time" starts there. To keep it longer, set
 `usageHistoryRetentionDays` in `~/.t3/userdata/settings.json` to more days, or to `"unlimited"`.
@@ -190,7 +196,7 @@ So you see from the sofa if somebody needs you.
 - The threads of a linked machine are not in that file. But the T3 Code app keeps a copy of their
   list for its own start, in `~/Library/Application Support/t3code-v2/IndexedDB`. The office reads
   that copy as plain files. It does not connect to the machine, and it takes the same things:
-  titles, states, and the names and colours of the accounts.
+  titles, states, the names and colours of the accounts, and the tokens of each day.
 - For the whiteboard it reads the files in which T3 Code keeps its token count,
   `usage-scan-cache-v21.json` and `usage-cursor-account-cache-v2.json` next to the state file: times
   and numbers, no text. It reads them again only when T3 Code counted again.
@@ -222,22 +228,22 @@ So you see from the sofa if somebody needs you.
 - The state file is internal to T3 Code (made for version 0.1.17), so an update of T3 Code can
   change it. The wall of the office then shows the error, and `src/feed.rs` holds the queries.
   The whiteboard has its own query and files in `src/tokens.rs`: it is gone when it cannot read them.
-  The copy of the linked machines is internal too: `src/far.rs` reads it, and shows nobody when it
-  cannot.
+  The copy of the linked machines is internal too: `src/far.rs` reads it, and shows nobody and counts
+  no tokens of them when it cannot.
 - The font has Latin letters only: the card under the mouse shows no other letters of a title.
 - It is made and tested on macOS 27 with an Apple chip. It probably works from macOS 13, but
   nobody tried it there.
 
 ## Change it
 
-The program is small: about 7,200 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
+The program is small: about 7,500 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
 the rules of the house, for people and for agents.
 
 | File | Content |
 |---|---|
 | `src/main.rs` | The options, and a picture without a window |
 | `src/feed.rs` | Reads T3 Code |
-| `src/far.rs` | Reads the linked machines |
+| `src/far.rs` | Reads the linked machines, and their tokens |
 | `src/office.rs` | Seats, walks, people, balloons, the card under the mouse |
 | `src/room.rs` | Wall, windows, desks, lounge, light |
 | `src/battery.rs` | Charging docks, pace marks and usage cards |

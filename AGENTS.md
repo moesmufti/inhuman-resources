@@ -15,7 +15,8 @@
    2 ms.
 7. When T3 Code changes its state file, fix the queries and the test tables in `src/feed.rs` and
    `src/tokens.rs` (an error there only hides the whiteboard, or it stops to count new turns), and
-   the version in `README.md`. When it changes the copy of the linked machines, fix `src/far.rs`.
+   the version in `README.md`. When it changes the copy of the linked machines, fix `src/far.rs`
+   (its tokens come from the overviews that the Usage page keeps there).
    When it changes the files with its token count, fix `src/tokens.rs`. Its total must be the sum of all
    days on the Usage page, just after you open that page. Accounts that are gone still count here.
 8. When the program is installed in `/Applications`, do this after a change, and after the push (or

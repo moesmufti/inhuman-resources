@@ -6,7 +6,8 @@
 //! lock, no write. The store is a LevelDB folder with Snappy blocks, and a large value is a file
 //! of its own. From a list it takes what `feed` takes from the state file, and from the settings
 //! of a machine the names and the colours of its accounts. The settings also have the last
-//! usage limits that each provider reported, including those on this Mac.
+//! usage limits that each provider reported, including those on this Mac. The app also keeps what
+//! its Usage page got from each machine: the tokens of each day.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -17,13 +18,18 @@ use std::time::{Duration, Instant, SystemTime};
 use rusqlite::{Connection, Result};
 
 use crate::feed::{self, Account, Act, Facts, Intern, LINGER, Limit, Period, Person, TITLE};
+use crate::tokens::Spent;
 
 /// Name, size and time of the files of the store: they change when the app writes.
 pub type Stamp = Vec<(OsString, u64, Option<SystemTime>)>;
 /// A record of the store: its key, its place in the order of the writes, and its value when
 /// the app did not delete it.
 type Record = (Vec<u8>, u64, Option<Vec<u8>>);
+type Newest = HashMap<Vec<u8>, (u64, Option<Vec<u8>>)>;
 type Seen = (Vec<Person>, Vec<Account>, Vec<Limit>);
+
+/// The name of a usage overview in the store, after the id of its machine.
+const OVERVIEW: &str = ":v1:[\"environment-data:server:usage-summary\"";
 
 pub struct Far {
     /// The folder of the T3 Code app.
@@ -35,6 +41,10 @@ pub struct Far {
     tables: HashMap<OsString, Vec<Record>>,
     /// The id of a machine, and a document that the app keeps about it.
     documents: Vec<(String, String)>,
+    /// The usage overviews that count, by their key and their place in the order of the writes.
+    overviews: HashMap<(Vec<u8>, u64), Overview>,
+    /// The tokens of the linked machines.
+    pub spent: Vec<Spent>,
     made: Option<Instant>,
     seen: Seen,
 }
@@ -47,8 +57,9 @@ impl Far {
     }
 
     fn at(app: PathBuf, here: &str) -> Self {
-        let (stamp, tables, documents) = Default::default();
-        Self { app, here: here.into(), stamp, tables, documents, made: None, seen: Seen::default() }
+        let (stamp, tables, documents, overviews, spent) = Default::default();
+        let (here, seen) = (here.into(), Seen::default());
+        Self { app, here, stamp, tables, documents, overviews, spent, made: None, seen }
     }
 
     fn store(&self) -> PathBuf {
@@ -68,12 +79,11 @@ impl Far {
     }
 
     /// The people and accounts of the linked machines, and limits for all machines.
-    /// No data when the T3 Code app does not run: its copy is old then.
+    /// None of them when the T3 Code app does not run: its copy is old then. But the tokens that
+    /// somebody spent stay spent.
     pub fn read(&mut self) -> Seen {
-        if !runs(&self.app) {
-            return Seen::default();
-        }
-        self.look()
+        let seen = self.look();
+        if runs(&self.app) { seen } else { Seen::default() }
     }
 
     fn look(&mut self) -> Seen {
@@ -98,29 +108,37 @@ impl Far {
     fn load(&mut self, stamp: &Stamp) -> Vec<(String, String)> {
         self.tables.retain(|name, _| stamp.iter().any(|s| &s.0 == name));
         let store = self.store();
-        let mut newest: HashMap<Vec<u8>, (u64, Option<Vec<u8>>)> = HashMap::new();
+        let mut newest = Newest::new();
         for (name, ..) in stamp {
             let is_log = Path::new(name).extension().is_some_and(|e| e == "log");
             let read = || {
                 let (file, mut found) = (std::fs::read(store.join(name)).unwrap_or_default(), vec![]);
                 let keep = |key: &[u8], at: u64, value: Option<&[u8]>| {
-                    if wanted(key) {
+                    if wanted(key) || overview_name(key).is_some() {
                         found.push((key.to_vec(), at, value.map(<[u8]>::to_vec)));
                     }
                 };
-                match is_log {
-                    true => log(&file, keep),
-                    false => table(&file, keep).unwrap_or(()),
-                }
-                found
+                let whole = match is_log {
+                    true => {
+                        log(&file, keep);
+                        true
+                    }
+                    false => table(&file, keep).is_some(),
+                };
+                (found, whole)
             };
             let fresh;
-            let records = match is_log {
-                true => {
-                    fresh = read();
+            let records = if let Some(known) = self.tables.get(name) {
+                known
+            } else {
+                let (found, whole) = read();
+                // The app can still write this table: look at it again then.
+                if whole && !is_log {
+                    self.tables.entry(name.clone()).or_insert(found)
+                } else {
+                    fresh = found;
                     &fresh
                 }
-                false => self.tables.entry(name.clone()).or_insert_with(read),
             };
             for (key, at, value) in records.iter() {
                 if newest.get(key).is_none_or(|old| old.0 < *at) {
@@ -128,23 +146,81 @@ impl Far {
                 }
             }
         }
+        self.count(&newest);
         let mut documents = vec![];
-        for (key, (_, value)) in &newest {
+        for (key, (_, value)) in newest.iter().filter(|(key, _)| wanted(key)) {
             let machine = wide(&key[6..], u16::from_be_bytes);
             // Only the configuration store (4) matters here. Skip the large local thread list.
             let Some(value) = value.as_deref().filter(|_| key[3] == 1 && (machine != self.here || key[2] == 4)) else {
                 continue;
             };
-            let files = [&key[..3], &[3], &key[4..]].concat();
-            let files = newest.get(&files).and_then(|f| f.1.as_deref());
-            documents.extend(self.document(key[1], value, files).map(|text| (machine, text)));
+            documents.extend(self.document(key, value, &newest).map(|text| (machine, text)));
         }
         documents.sort();
         documents
     }
 
-    /// The text of a value. A large value is in a file: `files` names it.
-    fn document(&self, database: u8, value: &[u8], files: Option<&[u8]>) -> Option<String> {
+    /// Add up the usage overviews, as the Usage page does. The app keeps one for each period that
+    /// somebody looked at, for 30 days at most. The newest one with a source counts for it, and an
+    /// older one only for the days before that. So a source that two machines report, such as a
+    /// Cursor account, counts one time.
+    fn count(&mut self, newest: &Newest) {
+        let all = newest.iter().filter(|(key, _)| key[3] == 1);
+        let mut all: Vec<_> = all
+            .filter_map(|(key, (at, value))| {
+                let name = overview_name(key)?;
+                let first = name.split_once(r#""sinceDay":""#)?.1.get(..10)?.to_owned();
+                Some((*at, name.split_once(OVERVIEW)?.0.to_owned(), first, key, value.as_deref()?))
+            })
+            .collect();
+        // This Mac comes first: all its tokens are in the count already.
+        all.sort_by_key(|o| (o.1 != self.here, std::cmp::Reverse(o.0)));
+        let mut old = std::mem::take(&mut self.overviews);
+        // The first day so far of each machine, and of each source.
+        let (mut machines, mut sources) = (HashMap::<String, String>::new(), HashMap::<String, String>::new());
+        self.spent.clear();
+        for (at, machine, first, key, value) in all {
+            let here = machine == self.here;
+            if machines.get(&machine).is_some_and(|m| !here && *m <= first) {
+                continue;
+            }
+            let id = (key.clone(), at);
+            let read = || overview(&self.document(key, value, newest)?).ok();
+            let Some(mut overview) = old.remove(&id).or_else(read) else { continue };
+            if here {
+                overview.days = vec![];
+            }
+            let first = if here { String::new() } else { first };
+            let mut ends: HashMap<&Place, Option<String>> = HashMap::new();
+            // T3 Code can have tokens of a source that it could not read completely.
+            let bare = overview.days.iter().map(|d| (&d.1, &[][..]));
+            for (place, names) in overview.sources.iter().map(|(p, n)| (p, &n[..])).chain(bare) {
+                if ends.contains_key(place) {
+                    continue;
+                }
+                // The name of a computer can change, but this is the same folder.
+                let own = [machine.as_str(), &place.0, &place.1].join("\0");
+                let names = || names.iter().chain([&own]);
+                let end = names().filter_map(|n| sources.get(n)).min().cloned();
+                let begin = end.clone().map_or(first.clone(), |e| e.min(first.clone()));
+                sources.extend(names().map(|n| (n.clone(), begin.clone())));
+                ends.insert(place, end);
+            }
+            for (day, place, midnight, tokens) in &overview.days {
+                if ends.get(place).and_then(Option::as_ref).is_none_or(|end| day < end) {
+                    let from = 2 * midnight - crate::local(*midnight);
+                    self.spent.push(Spent { from, to: overview.at.clamp(from, from + 86400), tokens: *tokens });
+                }
+            }
+            machines.insert(machine, first);
+            self.overviews.insert(id, overview);
+        }
+    }
+
+    /// The text of a value. A large value is in a file, and a record next to it names that file.
+    fn document(&self, key: &[u8], value: &[u8], newest: &Newest) -> Option<String> {
+        let files = [&key[..3], &[3], &key[4..]].concat();
+        let (database, files) = (key[1], newest.get(&files).and_then(|f| f.1.as_deref()));
         let mut value = Bytes(value);
         value.varint()?; // The version of the record.
         if !value.0.starts_with(&[0xFF, 0x11, 1]) {
@@ -173,6 +249,15 @@ fn runs(app: &Path) -> bool {
 /// machine as its key: 36 letters of two bytes.
 fn wanted(key: &[u8]) -> bool {
     key.len() == 78 && key[0] == 0 && matches!(key[3], 1 | 3) && key[4..6] == [1, 36]
+}
+
+/// The name in the key of a usage overview: the id of its machine, `OVERVIEW` and the period.
+fn overview_name(key: &[u8]) -> Option<String> {
+    let mut name = Bytes(key.get(5..).filter(|_| key[0] == 0 && matches!(key[3], 1 | 3) && key[4] == 1)?);
+    name.varint()?;
+    let kind = OVERVIEW.encode_utf16().flat_map(u16::to_be_bytes);
+    let is_one = name.0.get(72..72 + 2 * OVERVIEW.len())?.iter().copied().eq(kind);
+    is_one.then(|| wide(name.0, u16::from_be_bytes))
 }
 
 // ── The files of the store ──────────────────────────────────
@@ -308,8 +393,8 @@ fn records(block: &[u8], mut each: impl FnMut(&[u8], &[u8]) -> Option<()>) -> Op
     Some(())
 }
 
-/// The text in a value that the window of the app wrote: some bytes of the browser, and then
-/// the kind of text, its length and its letters.
+/// The text in a value that the window of the app wrote: some bytes of the browser, and then the
+/// text, or a list of names and texts. In such a list, it is the one with the name "payload".
 fn string(value: &[u8]) -> Option<String> {
     let plain;
     let value = match value.strip_prefix(&[0xFF, 0x11, 2]) {
@@ -325,7 +410,28 @@ fn string(value: &[u8]) -> Option<String> {
         b.take(13)?;
     }
     b.take(2)?;
-    let kind = std::iter::from_fn(|| b.byte()).find(|&k| k != 0)?;
+    match kind(&mut b)? {
+        b'o' => loop {
+            let (name, text) = (letters(&mut b)?, letters(&mut b)?);
+            if name == "payload" {
+                return Some(text);
+            }
+        },
+        kind => text(kind, &mut b),
+    }
+}
+
+fn letters(b: &mut Bytes) -> Option<String> {
+    let kind = kind(b)?;
+    text(kind, b)
+}
+
+fn kind(b: &mut Bytes) -> Option<u8> {
+    std::iter::from_fn(|| b.byte()).find(|&k| k != 0)
+}
+
+/// The length of a text and its letters, for this kind of text.
+fn text(kind: u8, b: &mut Bytes) -> Option<String> {
     let letters = b.part()?;
     match kind {
         b'c' => Some(wide(letters, u16::from_le_bytes)),
@@ -338,6 +444,54 @@ fn string(value: &[u8]) -> Option<String> {
 /// Text with two bytes per letter.
 fn wide(bytes: &[u8], letter: fn([u8; 2]) -> u16) -> String {
     String::from_utf16_lossy(&bytes.as_chunks().0.iter().map(|&pair| letter(pair)).collect::<Vec<_>>())
+}
+
+// ── From the overviews to the tokens ────────────────────────
+
+/// What T3 Code counted on one machine.
+struct Overview {
+    /// The time of the count.
+    at: i64,
+    /// Each place, and the names of its source. Two sources with the same name are the same one.
+    sources: Vec<(Place, Vec<String>)>,
+    /// A day, the place that the tokens come from, the start of that day in UTC, and the tokens.
+    days: Vec<(String, Place, i64, u64)>,
+}
+
+/// A provider and a folder, or an account.
+type Place = (String, String);
+
+fn overview(text: &str) -> Result<Overview> {
+    let db = Connection::open_in_memory()?;
+    // An overview of some models only is not all of it.
+    let at = "SELECT unixepoch(json_extract(?1, '$.readAt')) WHERE json_extract(?1, '$.modelFilter') IS NULL";
+    let mut sources = db.prepare(
+        "SELECT json_extract(f, '$.provider'), json_extract(f, '$.resolvedHomePath'),
+                json_extract(f, '$.hostId'), json_extract(f, '$.volumeId'), json_extract(f, '$.physicalSourceId')
+         FROM (SELECT json_extract(value, '$.fingerprint') f FROM json_each(?1, '$.sources')
+               WHERE json_extract(value, '$.status') IN ('ok', 'partial'))",
+    )?;
+    let sources = sources.query_map([text], |r| {
+        let place: Place = (r.get(0)?, r.get(1)?);
+        let text = |n| r.get::<_, Option<String>>(n).map(Option::unwrap_or_default);
+        let mut names = vec![[&text(2)?, &place.0, &place.1, &text(3)?].map(String::as_str).join("\0")];
+        names.extend(r.get::<_, Option<String>>(4)?.map(|id| format!("{}\0{id}", place.0)));
+        Ok((place, names))
+    })?;
+    let mut days = db.prepare(
+        "SELECT json_extract(value, '$.day'), json_extract(value, '$.provider'),
+                coalesce(json_extract(value, '$.sourcePath'), ''), unixepoch(json_extract(value, '$.day')),
+                sum(json_extract(value, '$.totals.uncachedInputTokens') + json_extract(value, '$.totals.cachedInputTokens')
+                  + json_extract(value, '$.totals.cacheCreationTokens') + json_extract(value, '$.totals.outputTokens'))
+         FROM json_each(?1, '$.buckets') GROUP BY 1, 2, 3",
+    )?;
+    let days = days
+        .query_map([text], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?), r.get(3)?, r.get::<_, i64>(4)?.max(0) as u64)))?;
+    Ok(Overview {
+        at: db.query_row(at, [text], |r| r.get(0))?,
+        sources: sources.collect::<Result<_>>()?,
+        days: days.collect::<Result<_>>()?,
+    })
 }
 
 // ── From the documents to the people ────────────────────────
@@ -561,6 +715,7 @@ fn team(rows: &[Row], boss: &Row, above: Option<&str>, deep: u8, out: &mut Vec<I
 mod tests {
     use super::*;
     use crate::feed::State;
+    use crate::season;
 
     fn varint(mut n: usize) -> Vec<u8> {
         let mut out = vec![];
@@ -579,6 +734,13 @@ mod tests {
     /// A value as the window writes it: a version, the bytes of the browser, and the text.
     fn value(text: &str) -> Vec<u8> {
         [&[7, 0xFF, 0x15, 0xFF, 0x10, b'"'], &part(text.as_bytes())[..]].concat()
+    }
+
+    /// An overview is one text in a list.
+    fn payload(text: &str) -> Vec<u8> {
+        let name = |text: &str| [&[b'"'][..], &part(text.as_bytes())].concat();
+        let list = [name("environmentId"), name("m"), name("payload"), name(text), name("updatedAt"), vec![b'N']];
+        [&[7, 0xFF, 0x15, 0xFF, 0x10, b'o'], &list.concat()[..]].concat()
     }
 
     fn key(store: u8, kind: u8, machine: &str) -> Vec<u8> {
@@ -659,6 +821,91 @@ mod tests {
         );
         let weekly = |account| Limit { account, period: Period::Weekly, used: 62.0, reset: None, minutes: None };
         assert_eq!(limits, [weekly(format!("{THERE}/codex")), weekly("codex".into())]);
+        std::fs::remove_dir_all(app).unwrap();
+    }
+
+    #[test]
+    fn the_overviews_of_the_machines_add_up() {
+        let app = std::env::temp_dir().join(format!("inhuman-resources-spent-{}", std::process::id()));
+        let mut far = Far::at(app.clone(), HERE);
+        std::fs::create_dir_all(far.store()).unwrap();
+        const BOX: &str = "cccccccc-1111-2222-3333-444444444444";
+        let name = |machine: &str, since: &str| {
+            let name = format!(r#"{machine}{OVERVIEW},{{"sinceDay":"{since}"}}]"#);
+            let letters: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            [&[0, 1, 6, 1, 1][..], &varint(name.len()), &letters].concat()
+        };
+        // Each has a folder of its own, and all have the same Cursor account. The two others share one more.
+        let long_ago = "2026-12-01T12:00:00.000Z";
+        let text = |machine: &str, at: &str, days: &[(&str, &str, u64)], more: &str| {
+            let source = |host: &str, path: &str| {
+                format!(
+                    r#"{{"status":"ok","fingerprint":{{"provider":"p","hostId":"{host}","resolvedHomePath":"{path}","volumeId":""}}}}"#
+                )
+            };
+            let mut sources = vec![source(machine, "home"), source("cursor.com", "account")];
+            sources.push(source(if machine == HERE { HERE } else { "both" }, "shared"));
+            if machine != HERE || at == long_ago {
+                sources.push(source("cursor.com", "left"));
+            }
+            let days: Vec<_> = days
+                .iter()
+                .map(|(day, path, n)| {
+                    format!(
+                        r#"{{"day":"{day}","provider":"p","sourcePath":"{path}","totals":{{"uncachedInputTokens":{n},
+                            "cachedInputTokens":20,"cacheCreationTokens":300,"outputTokens":4000,"reasoningTokens":9}}}}"#
+                    )
+                })
+                .collect();
+            payload(&format!(
+                r#"{{"readAt":"{at}","buckets":[{}],"sources":[{}]{more}}}"#,
+                days.join(","),
+                sources.join(",")
+            ))
+        };
+        let (d1, d2, d3) = ("2026-12-01", "2026-12-02", "2026-12-03");
+        let late = "2026-12-03T11:00:00.000Z";
+        let early = "2026-12-02T12:00:00.000Z";
+        let writes = [
+            (
+                name(THERE, d1),
+                text(THERE, early, &[(d1, "home", 1), (d1, "shared", 3), (d1, "bare", 6), (d2, "home", 2)], ""),
+            ),
+            (name(THERE, d2), text(THERE, late, &[(d2, "home", 5), (d3, "home", 6), (d3, "account", 7)], "")),
+            (
+                name(BOX, d2),
+                text(BOX, late, &[(d3, "home", 8), (d3, "account", 7), (d3, "shared", 4), (d3, "left", 7)], ""),
+            ),
+            (name(HERE, "2026-11-01"), text(HERE, long_ago, &[], "")),
+            (name(HERE, d1), text(HERE, late, &[(d3, "home", 9), (d3, "account", 7)], "")),
+            (name(BOX, d1), text(BOX, late, &[(d1, "home", 1)], r#","modelFilter":{"include":[]}"#)),
+            (name(BOX, "2026-11-30"), payload("not an overview")),
+        ];
+        let mut group = [&7u64.to_le_bytes()[..], &(writes.len() as u32).to_le_bytes()].concat();
+        for (key, value) in &writes {
+            group.extend([&[1][..], &part(key), &part(value)].concat());
+        }
+        let head = [&[0; 4][..], &(group.len() as u16).to_le_bytes(), &[1]].concat();
+        std::fs::write(far.store().join("000006.log"), [head, group].concat()).unwrap();
+        // The app did not write all of this table yet.
+        let table = far.store().join("000005.ldb");
+        std::fs::write(&table, [0; 60]).unwrap();
+        far.look();
+        assert!(far.tables.is_empty(), "it reads this table again");
+        let mut spent: Vec<_> = far.spent.iter().map(|s| (s.tokens, crate::local(s.from), s.to - s.from)).collect();
+        spent.sort();
+        let start = |day| season::day(day).unwrap() * 86400;
+        let part = 11 * 3600 + crate::local(start(d3)) - start(d3);
+        let expected = [
+            (4321, start(d1), 86400), // The older overview, for the day that the newer one does not have.
+            (4323, start(d1), 86400), // The shared one, from before the days of the box.
+            (4324, start(d3), part),  // And from the box.
+            (4325, start(d2), 86400),
+            (4326, start(d1), 86400), // One without a source.
+            (4326, start(d3), part),  // Until the count, and the account is in the count of this Mac.
+            (4328, start(d3), part),
+        ];
+        assert_eq!(spent, expected);
         std::fs::remove_dir_all(app).unwrap();
     }
 

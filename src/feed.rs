@@ -244,7 +244,7 @@ impl Source {
         snapshot.limits = limits;
         snapshot.people.extend(people);
         snapshot.accounts.extend(accounts);
-        snapshot.tokens = self.counter.read(&db, crate::unix_now());
+        snapshot.tokens = self.counter.read(&db, crate::unix_now(), &self.far.spent);
         snapshot.newer = update::ready();
         (self.stamps, self.read_at) = (stamps, Some(Instant::now()));
         Ok(Some(snapshot))
