@@ -116,7 +116,8 @@ known duration, the office leaves out the pace mark.
 The office reads the last figures in the T3 Code app's local copy of provider settings (IndexedDB),
 including linked machines. It never asks a provider for usage. Only reported limits appear.
 A reading disappears at its reset or after two hours without an update. Close T3 Code and the
-docks disappear too.
+docks disappear too. An account that is signed in on more machines has one dock, with the newest
+reading. The office knows it by the provider, the address and the workspace. It never shows the address.
 
 ## The whiteboard
 

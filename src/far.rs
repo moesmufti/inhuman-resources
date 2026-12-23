@@ -531,7 +531,10 @@ const LIMITS: &str =
     "SELECT json_extract(p.value, '$.instanceId'), json_extract(w.value, '$.kind'),
             json_extract(w.value, '$.id'), json_extract(w.value, '$.label'),
             json_extract(w.value, '$.usedPercent'), unixepoch(json_extract(w.value, '$.resetsAt')),
-            json_extract(w.value, '$.windowDurationMins')
+            json_extract(w.value, '$.windowDurationMins'),
+            unixepoch(json_extract(p.value, '$.usageLimits.checkedAt')),
+            json_extract(p.value, '$.driver') || char(0) || lower(json_extract(p.value, '$.auth.email'))
+              || char(0) || coalesce(json_extract(p.value, '$.auth.workspaceId'), '')
      FROM json_each(?1, '$.config.providers') p
      CROSS JOIN json_each(p.value, '$.usageLimits.windows') w
      WHERE p.type = 'object' AND json_extract(p.value, '$.enabled') = 1
@@ -540,6 +543,33 @@ const LIMITS: &str =
        AND w.type = 'object' AND json_type(w.value, '$.usedPercent') IN ('integer', 'real')
        AND json_extract(w.value, '$.usedPercent') BETWEEN 0 AND 100
        AND (json_extract(w.value, '$.resetsAt') IS NULL OR unixepoch(json_extract(w.value, '$.resetsAt')) > unixepoch())";
+
+/// The limits that one entry in the settings of a machine reported.
+struct Reading {
+    account: String,
+    /// The provider, the address and the workspace: the same on each machine with this account.
+    who: Option<String>,
+    checked: i64,
+    here: bool,
+    limits: Vec<Limit>,
+}
+
+/// An account has the same limits on each machine where it is signed in, so it gets one dock: with
+/// the name that it has on this Mac, and the newest reading. An account that T3 Code cannot name
+/// stays apart.
+fn once(mut readings: Vec<Reading>) -> Vec<Limit> {
+    readings.sort_by_key(|r| !r.here);
+    let mut docks: Vec<Reading> = vec![];
+    for new in readings {
+        match docks.iter_mut().find(|d| d.who.is_some() && d.who == new.who) {
+            Some(dock) if new.checked > dock.checked => (dock.checked, dock.limits) = (new.checked, new.limits),
+            Some(_) => {}
+            None => docks.push(new),
+        }
+    }
+    let named = |d: Reading| d.limits.into_iter().map(move |l| Limit { account: d.account.clone(), ..l });
+    docks.into_iter().flat_map(named).collect()
+}
 
 fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
     let db = Connection::open_in_memory()?;
@@ -589,7 +619,7 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
          FROM json_each(?1, '$.config.providers')",
     )?;
     let mut usage = db.prepare(LIMITS)?;
-    let (mut people, mut accounts, mut limits): Seen = Default::default();
+    let (mut people, mut accounts, mut reported) = (vec![], vec![], Vec::<Reading>::new());
     for (machine, text) in documents {
         if !db.query_row("SELECT json_valid(?1)", [text], |r| r.get::<_, bool>(0))? {
             continue;
@@ -608,10 +638,19 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
                 ("monthly", "totalPercentUsed" | "go_monthly", _) | ("monthly", _, "Monthly") => Period::Monthly,
                 _ => return Ok(None),
             };
-            Ok(Some(Limit { account: account(r.get(0)?), period, used: r.get(4)?, reset: r.get(5)?, minutes }))
+            let limit = Limit { account: account(r.get(0)?), period, used: r.get(4)?, reset: r.get(5)?, minutes };
+            Ok(Some((limit, r.get::<_, i64>(7)?, r.get::<_, Option<String>>(8)?)))
         })?;
         // A malformed usage window must not hide the rest of the office.
-        limits.extend(readings.filter_map(Result::ok).flatten());
+        for (limit, checked, who) in readings.filter_map(Result::ok).flatten() {
+            match reported.last_mut() {
+                Some(last) if last.account == limit.account => last.limits.push(limit),
+                _ => {
+                    let account = limit.account.clone();
+                    reported.push(Reading { account, who, checked, here: machine == here, limits: vec![limit] });
+                }
+            }
+        }
         if machine == here {
             continue; // feed reads the local people and accounts.
         }
@@ -683,7 +722,7 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
             }
         }
     }
-    Ok((people, accounts, limits))
+    Ok((people, accounts, once(reported)))
 }
 
 /// The interns of `boss` that work, and their interns. The list gives their number, but not for a
@@ -820,7 +859,7 @@ mod tests {
             [Account { id: people[0].account.clone(), name: "Codex on box".into(), colour: 0xFF2563EB }]
         );
         let weekly = |account| Limit { account, period: Period::Weekly, used: 62.0, reset: None, minutes: None };
-        assert_eq!(limits, [weekly(format!("{THERE}/codex")), weekly("codex".into())]);
+        assert_eq!(limits, [weekly("codex".into()), weekly(format!("{THERE}/codex"))], "this Mac comes first");
         std::fs::remove_dir_all(app).unwrap();
     }
 
@@ -961,6 +1000,42 @@ mod tests {
                 limit("go", Period::Monthly, 30.0, None, None),
             ]
         );
+    }
+
+    #[test]
+    fn an_account_on_more_machines_has_one_dock() {
+        let entry = |id: &str, driver: &str, auth: &str, age: u32, used: u8| {
+            let at: String = Connection::open_in_memory()
+                .unwrap()
+                .query_row(&format!("SELECT datetime('now', '-{age} minutes')"), [], |r| r.get(0))
+                .unwrap();
+            format!(
+                r#"{{"instanceId":"{id}","driver":"{driver}","enabled":true,"auth":{{{auth}}},"usageLimits":{{"checkedAt":"{at}",
+                "windows":[{{"id":"seven_day","kind":"weekly","label":"Weekly","usedPercent":{used}}}]}}}}"#
+            )
+        };
+        let list = |entries: &[String]| format!(r#"{{"config":{{"providers":[{}]}}}}"#, entries.join(","));
+        let (me, team) = (r#""email":"me@x.nl""#, r#""email":"me@x.nl","workspaceId":"team""#);
+        let documents = [
+            // The first by its name, but not this Mac. It has the account two times.
+            (
+                "a".into(),
+                list(&[entry("old", "claude", r#""email":"ME@x.nl""#, 1, 30), entry("mine", "claude", me, 5, 20)]),
+            ),
+            ("b".into(), list(&[entry("mine", "claude", me, 90, 1), entry("unknown", "claude", "", 1, 50)])),
+            (
+                HERE.into(),
+                list(&[
+                    entry("mine", "claude", me, 9, 10),
+                    entry("team", "claude", team, 9, 40),
+                    entry("other", "codex", me, 9, 60),
+                    entry("unknown", "claude", "", 9, 70),
+                ]),
+            ),
+        ];
+        let (_, _, limits) = people(&documents, HERE).unwrap();
+        let docks: Vec<_> = limits.iter().map(|l| (l.account.as_str(), l.used)).collect();
+        assert_eq!(docks, [("mine", 30.0), ("team", 40.0), ("other", 60.0), ("unknown", 70.0), ("b/unknown", 50.0)]);
     }
 
     #[test]
