@@ -26,7 +26,8 @@ pub type Stamp = Vec<(OsString, u64, Option<SystemTime>)>;
 /// the app did not delete it.
 type Record = (Vec<u8>, u64, Option<Vec<u8>>);
 type Newest = HashMap<Vec<u8>, (u64, Option<Vec<u8>>)>;
-type Seen = (Vec<Person>, Vec<Account>, Vec<Limit>);
+/// Also how many threads you snoozed.
+type Seen = (Vec<Person>, Vec<Account>, Vec<Limit>, usize);
 
 /// The name of a usage overview in the store, after the id of its machine.
 const OVERVIEW: &str = ":v1:[\"environment-data:server:usage-summary\"";
@@ -619,7 +620,7 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
          FROM json_each(?1, '$.config.providers')",
     )?;
     let mut usage = db.prepare(LIMITS)?;
-    let (mut people, mut accounts, mut reported) = (vec![], vec![], Vec::<Reading>::new());
+    let (mut people, mut accounts, mut reported, mut asleep) = (vec![], vec![], Vec::<Reading>::new(), 0);
     for (machine, text) in documents {
         if !db.query_row("SELECT json_valid(?1)", [text], |r| r.get::<_, bool>(0))? {
             continue;
@@ -719,10 +720,12 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
             if let Some((state, since)) = feed::state(facts, since, &interns, || Ok(act))? {
                 let (id, title, account) = (row.id.clone(), row.title.clone(), row.account.clone());
                 people.push(Person { id, title, account, state, since, machine: machine.clone(), interns });
+            } else if row.snoozed && !row.settled {
+                asleep += 1;
             }
         }
     }
-    Ok((people, accounts, once(reported)))
+    Ok((people, accounts, once(reported), asleep))
 }
 
 /// The interns of `boss` that work, and their interns. The list gives their number, but not for a
@@ -832,7 +835,7 @@ mod tests {
         let end = [varint(0), varint(0), varint(records.len()), varint(index.len() - 5)].concat();
         let table = [&records[..], &index, &end, &vec![0; 48 - end.len()]].concat();
         std::fs::write(far.store().join("000005.ldb"), table).unwrap();
-        let (people, _, _) = far.look();
+        let (people, _, _, _) = far.look();
         assert_eq!(people.len(), 1, "not the list of this Mac");
         assert_eq!((people[0].id.as_str(), &people[0].state), ("t", &State::Working(Act::Think)));
 
@@ -851,7 +854,7 @@ mod tests {
         let (first, last) = group.split_at(20);
         let head = |part: &[u8], kind: u8| [&[0; 4][..], &(part.len() as u16).to_le_bytes(), &[kind], part].concat();
         std::fs::write(far.store().join("000006.log"), [head(first, 2), head(last, 4)].concat()).unwrap();
-        let (people, accounts, limits) = far.look();
+        let (people, accounts, limits, _) = far.look();
         assert_eq!(people[0].state, State::Working(Act::Wait), "the log is newer than the table");
         assert_eq!(people[0].account, format!("{THERE}/codex"));
         assert_eq!(
@@ -979,7 +982,7 @@ mod tests {
             {"instanceId":"d","enabled":true,"usageLimits":{"checkedAt":"2000-01-01","windows":[
                 {"id":"primary","kind":"weekly","label":"Weekly","usedPercent":10}]}}
         ]}}"#;
-        let (people, accounts, limits) = people(&[(HERE.into(), config.replace("NOW", &now()))], HERE).unwrap();
+        let (people, accounts, limits, _) = people(&[(HERE.into(), config.replace("NOW", &now()))], HERE).unwrap();
         assert!(people.is_empty() && accounts.is_empty());
         let limit = |account: &str, period, used, minutes, reset| Limit {
             account: account.into(),
@@ -1033,7 +1036,7 @@ mod tests {
                 ]),
             ),
         ];
-        let (_, _, limits) = people(&documents, HERE).unwrap();
+        let (_, _, limits, _) = people(&documents, HERE).unwrap();
         let docks: Vec<_> = limits.iter().map(|l| (l.account.as_str(), l.used)).collect();
         assert_eq!(docks, [("mine", 30.0), ("team", 40.0), ("other", 60.0), ("unknown", 70.0), ("b/unknown", 50.0)]);
     }
@@ -1080,7 +1083,8 @@ mod tests {
             ),
         ];
         let list = format!(r#"{{"snapshot":{{"threads":[{}]}}}}"#, threads.join(","));
-        let (people, accounts, _) = people(&[("m".into(), list), ("m".into(), "not a document".into())], HERE).unwrap();
+        let (people, accounts, _, asleep) =
+            people(&[("m".into(), list), ("m".into(), "not a document".into())], HERE).unwrap();
         let states: Vec<_> = people.iter().map(|p| (p.id.as_str(), p.state.clone())).collect();
         let works = |act| State::Working(act);
         let expected = [
@@ -1099,6 +1103,6 @@ mod tests {
         assert_eq!(people[5].interns.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["o"], "the one with a name");
         let agents: Vec<_> = people[6].interns.iter().map(|i| (i.id.as_str(), i.boss.as_deref())).collect();
         assert_eq!(agents, [("r", None), ("t", Some("r")), ("s", Some("r"))], "a workflow, and not who is done");
-        assert_eq!(accounts.len(), 1);
+        assert_eq!((accounts.len(), asleep), (1, 1));
     }
 }

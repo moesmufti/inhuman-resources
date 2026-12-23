@@ -307,7 +307,8 @@ impl OfficeView {
             }
             let (size, scale) = (self.bounds().size, window.backingScaleFactor());
             office.resize((size.width * scale) as i32, (size.height * scale) as i32);
-            (0..steps).for_each(|_| office.tick());
+            let now = unix_now();
+            (0..steps).for_each(|_| office.tick(now));
             self.look_at_mouse(&mut stage, &window);
             let Stage { office, canvas, hand, .. } = &mut *stage;
             // The window takes the arrow back by itself at its edges, so say it again each time.

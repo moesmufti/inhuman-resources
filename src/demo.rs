@@ -53,6 +53,9 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
     let any = [Edit, Shell, Files, Tool, Clean][(t / 6.0) as usize % 5];
     let reset = |hours: i64| unix / 3600 * 3600 + hours * 3600;
     let wake = crate::local(reset(1));
+    // One of them waits for you too long after 15 seconds, and a routine starts each minute.
+    let mut cy = person("cy", "Stock report", 2, NeedsYou, vec![]);
+    cy.since = unix - 585 - t as i64;
     Snapshot {
         people: vec![
             person("ann", "Login page: fix the redirect after a timeout", 0, Working(any), vec![]),
@@ -68,7 +71,7 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
                     helper,
                 ],
             ),
-            person("cy", "Stock report", 2, NeedsYou, vec![]),
+            cy,
             person(
                 "di",
                 "Why is the nightly backup slow?",
@@ -120,6 +123,8 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
             all: 48_600_000_000,
             since: unix - 200 * 86400,
         }),
+        asleep: 5,
+        routine: unix - (t as i64 % 60 - 30),
         newer: t > 45.0,
         problem: None,
     }

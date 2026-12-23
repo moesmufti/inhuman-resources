@@ -153,7 +153,7 @@ fn picture(file: &str, demo: bool, (w, h): (i32, i32), mouse: Option<(i32, i32)>
         if demo && i % STEPS_PER_SECOND == 0 {
             office.update(demo::at((i / STEPS_PER_SECOND) as f32, now));
         }
-        office.tick();
+        office.tick(now);
     }
     office.paint(&mut canvas, now);
     let zoom = office.plan().zoom;

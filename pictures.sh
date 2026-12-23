@@ -43,7 +43,9 @@ shot winter --date 2027-01-20 --clock 16:30
 shot christmas --date 2026-12-20 --clock 16:15
 shot newyear --date 2026-12-31 --clock 23:50
 shot valentine --date 2027-02-14 --clock 12:00
-for name in day dusk night spring easter kingsday halloween winter christmas newyear valentine; do
+shot sinterklaas --date 2026-12-05 --clock 14:00
+shot drinks --date 2027-06-11 --clock 17:00
+for name in day dusk night spring easter kingsday halloween winter christmas newyear valentine sinterklaas drinks; do
   half $name
 done
 
@@ -62,5 +64,10 @@ part failed day 136:150:322:577
 part nap day 152:144:448:585
 part break day 180:164:654:560
 part cat day 142:81:114:515
+# After a while: somebody waits too long, and a routine starts.
+shot later --date 2026-06-10 --clock 14:30 --after 40
+part waits later 235:210:100:100
+part cuckoo later 100:120:796:20
+part homes night 146:100:143:26
 rm -r "$tmp"
 ls -l "$out"

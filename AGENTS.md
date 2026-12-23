@@ -39,5 +39,9 @@
     its window, also when the message about that got lost. The program keeps the displays on only
     on the lock screen and only while somebody works: it must never stop the lock of an idle Mac.
 12. `src/season.rs` decides all that depends on the date. A new feast is a date and some small art there,
-    and at most one thing in the lounge. Look at it with `--demo --shot FILE.png --date 2027-03-28`.
-13. Leave threads for this project open. Do not settle them automatically.
+    and at most one thing in the lounge. The drinks on Friday take the place of the water cooler, so that
+    they go together with each feast. Look at it with `--demo --shot FILE.png --date 2027-03-28`.
+13. The cat goes to who waits for you the longest, after 10 minutes. The bright windows in the city are
+    the snoozed threads, and the bird of the clock is a routine that starts. Keep these meanings: do not
+    use the cat, a bright window or the bird for something else.
+14. Leave threads for this project open. Do not settle them automatically.

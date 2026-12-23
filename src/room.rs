@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 use crate::draw::{Canvas, INK, Rgb, Sprite, WHITE, hash, mix};
 use crate::feed::{Act, Limit};
 use crate::office::{CORRIDOR, Half, Plan, Rest, Spot};
-use crate::season::Season;
+use crate::season::{self, Season};
 use crate::tokens::Tokens;
 use crate::{board, props, screen};
 
@@ -15,6 +15,8 @@ pub struct Art {
     armchairs: [Sprite; 3],
     plants: [Sprite; 3],
     pictures: [Sprite; 3],
+    shoe: Sprite,
+    bird: Sprite,
 }
 
 impl Art {
@@ -32,6 +34,8 @@ impl Art {
             armchairs: colours.map(|c| armchair.tint(c)),
             plants: [art!("plant_big"), art!("plant"), art!("cactus")],
             pictures: [art!("whiteboard"), art!("painting"), art!("shelf")],
+            shoe: props::draw(&props::SHOE),
+            bird: props::draw(&props::BIRD),
         }
     }
 }
@@ -70,12 +74,14 @@ const CHAIR: Rgb = 0xFF4A5270;
 const WINDOW: (i32, i32) = (40, 25);
 /// The small lights of December.
 const LIGHT: Rgb = 0xFFF2CF8E;
+/// The lamp of somebody in the city.
+const HOME: Rgb = 0xFFFFCF70;
 
 /// `used` are the places of somebody: those have a lamp on.
 pub fn paint(
     p: &Plan,
     art: &Art,
-    (sun, season): (Sun, Season),
+    (sun, season, drinks): (Sun, Season, bool),
     used: &[Spot],
     parcel: Option<&Sprite>,
     limits: &[(Limit, Rgb)],
@@ -143,6 +149,9 @@ pub fn paint(
     if let Some(s) = parcel {
         plant(s, p.parcel().0, p.parcel().1);
     }
+    if season == Season::Sinterklaas {
+        plant(&art.shoe, 5, floor + 11); // On the other side of the door.
+    }
     for i in 0..p.sofas() {
         let ((x, y), (px, _)) = (p.lounge(i), at(p, Spot::Sofa(i)));
         let colour = (i + i / p.lounge_cols) as usize % 3;
@@ -169,7 +178,7 @@ pub fn paint(
             _ => {}
         }
     }
-    let (bright, dark): (Vec<_>, Vec<_>) = things(p, season, used).partition(|e| e.3 && e.0.glow().is_some());
+    let (bright, dark): (Vec<_>, Vec<_>) = things(p, (season, drinks), used).partition(|e| e.3 && e.0.glow().is_some());
     for (extra, x, y, _) in dark {
         match extra {
             Extra::Plant => c.blit(tall, x - 8, y - 32),
@@ -198,14 +207,16 @@ pub fn paint(
             c.rect(x + 25, y + WINDOW.1 - 1, 12, 1, WHITE);
         }
     }
-    let (lights, garland) = (matches!(season, Season::Christmas | Season::NewYear), season.garland());
+    let (lights, garland) = (season.lights(), season.garland());
     if lights || !garland.is_empty() {
         (0..p.w).for_each(|x| c.dot(x, wire(x), 0xFF1F3A2C));
     }
     if lights {
         (5..p.w).step_by(14).for_each(|x| c.rect(x, wire(x) + 1, 1, 2, LIGHT));
     }
-    for (x, rows) in (10..p.w).step_by(21).zip(garland.iter().cycle()) {
+    // The roof of the clock is in front of the wire.
+    let clear = |x: &i32| (x - CORRIDOR - clock_at(p) * p.cell_w).abs() > 14;
+    for (x, rows) in (10..p.w).step_by(21).filter(clear).zip(garland.iter().cycle()) {
         let s = props::draw(rows);
         c.blit(&s, x - s.w / 2, wire(x));
     }
@@ -224,7 +235,8 @@ pub fn paint(
 }
 
 /// The parts of the room that move by themselves. `t` counts seconds. A game without players is off.
-pub fn alive(c: &mut Canvas, p: &Plan, season: Season, used: &[Spot], local: i64, t: i64) {
+/// `cuckoo`: a routine just started.
+pub fn alive(c: &mut Canvas, p: &Plan, art: &Art, season: Season, used: &[Spot], (local, t): (i64, i64), cuckoo: bool) {
     let rockets = season == Season::NewYear && Sun::at(local).light() < 0.3;
     for i in 0..p.cols {
         let (x, y) = (at(p, Spot::Desk(i)).0 - WINDOW.0 / 2, window_y(p));
@@ -264,9 +276,13 @@ pub fn alive(c: &mut Canvas, p: &Plan, season: Season, used: &[Spot], local: i64
         }
     }
     if p.cols > 1 {
-        clock(c, CORRIDOR + clock_at(p) * p.cell_w, window_y(p) + 12, local);
+        let (x, y) = (CORRIDOR + clock_at(p) * p.cell_w, window_y(p));
+        clock(c, x, y, local);
+        if cuckoo {
+            c.blit(&art.bird, x - art.bird.w / 2, y + 1 + (t % 2) as i32); // It bows.
+        }
     }
-    for (extra, x, y, _) in things(p, season, used).filter(|e| e.3) {
+    for (extra, x, y, _) in things(p, (season, season::drinks(local)), used).filter(|e| e.3) {
         extra.alive(c, x, y, t);
     }
 }
@@ -474,6 +490,7 @@ enum Extra {
     Coffee,
     Tank,
     Cooler,
+    Drinks,
     Plant,
     Cactus,
     Lamp,
@@ -484,21 +501,22 @@ enum Extra {
 }
 
 /// All that stands in the lounge, and if it is on.
-fn things(p: &Plan, season: Season, used: &[Spot]) -> impl Iterator<Item = (Extra, i32, i32, bool)> {
-    extras(p, season).chain(games(p, used))
+fn things(p: &Plan, today: (Season, bool), used: &[Spot]) -> impl Iterator<Item = (Extra, i32, i32, bool)> {
+    extras(p, today).chain(games(p, used))
 }
 
 /// What stands between the places.
-fn extras(p: &Plan, season: Season) -> impl Iterator<Item = (Extra, i32, i32, bool)> {
+fn extras(p: &Plan, (season, drinks): (Season, bool)) -> impl Iterator<Item = (Extra, i32, i32, bool)> {
     use Extra::*;
     let first = match season {
-        Season::Christmas | Season::NewYear => Tree,
+        Season::Sinterklaas | Season::Christmas | Season::NewYear => Tree,
         Season::Spring | Season::Valentine | Season::Easter | Season::KingsDay => Vase(season),
         Season::Summer => Parasol,
         Season::Halloween => Pumpkins,
         Season::Winter | Season::Autumn => Plant,
     };
-    let all = [first, Lamp, Cooler, Plant, Lamp, Cactus, Plant];
+    // Nobody drinks water at the drinks.
+    let all = [first, Lamp, if drinks { Drinks } else { Cooler }, Plant, Lamp, Cactus, Plant];
     let gaps = (0..p.sofas()).filter(|i| {
         i % p.lounge_cols > 0
             && !matches!(p.rest(*i), Rest::Chat(Half::Right) | Rest::Tv(Half::Right) | Rest::Pong(Half::Right))
@@ -689,6 +707,35 @@ impl Extra {
                 c.pill(x - 5, y - 30, 10, 12, 0xFF7CC8EE);
                 c.rect(x - 4, y - 28, 2, 7, 0xFFC9EBFA);
             }
+            // A high table with bitterballen, mustard and beer, and the crate below it.
+            Extra::Drinks => {
+                for leg in [-10, 8] {
+                    c.rect(x + leg, y - 18, 2, 18, INK);
+                }
+                for n in 0..4 {
+                    c.rect(x - 7 + n * 4, y - 13, 2, 4, 0xFF5E3C26);
+                    c.rect(x - 7 + n * 4, y - 14, 2, 1, 0xFFFFD84A);
+                }
+                c.rect(x - 8, y - 10, 16, 10, INK);
+                c.rect(x - 7, y - 9, 14, 8, 0xFF2F8F57);
+                c.rect(x - 7, y - 9, 14, 1, 0xFF5BC46E);
+                c.rect(x - 3, y - 7, 6, 2, INK);
+                c.rect(x - 12, y - 21, 24, 4, INK);
+                c.rect(x - 11, y - 20, 22, 2, 0xFFC79A63);
+                for (dx, up) in [(-6, 23), (-3, 23), (0, 23), (-5, 26), (-2, 26)] {
+                    c.rect(x + dx - 1, y - up - 1, 4, 4, INK);
+                }
+                for (dx, up) in [(-6, 23), (-3, 23), (0, 23), (-5, 26), (-2, 26)] {
+                    c.rect(x + dx, y - up, 2, 2, 0xFFB8691F);
+                    c.dot(x + dx, y - up, 0xFFE0963F);
+                }
+                c.rect(x - 9, y - 21, 14, 1, WHITE);
+                for (dx, high) in [(-11, 7), (6, 7)] {
+                    c.rect(x + dx, y - 21 - high, 5, high + 1, INK);
+                    c.rect(x + dx + 1, y - 20 - high, 3, high - 1, 0xFFF2B53A);
+                    c.rect(x + dx + 1, y - 20 - high, 3, 2, WHITE);
+                }
+            }
             Extra::Lamp => {
                 c.rect(x - 4, y - 3, 8, 3, INK);
                 c.rect(x - 1, y - 28, 2, 26, 0xFF2A2F42);
@@ -832,9 +879,26 @@ impl Extra {
     }
 }
 
+/// A cuckoo clock. The bird lives behind the small door in its roof.
 fn clock(c: &mut Canvas, x: i32, y: i32, local: i64) {
-    c.oval(x, y, 9, 9, INK);
-    c.oval(x, y, 8, 8, 0xFF8A5A3A);
+    const WOOD: Rgb = 0xFF8A5A3A;
+    for (side, long) in [(-5, 3), (4, 5)] {
+        c.rect(x + side, y + 25, 1, long, 0xFF2A2F42);
+        c.rect(x + side - 1, y + 25 + long, 3, 3, 0xFF5E3C26);
+    }
+    c.rect(x - 10, y + 3, 20, 22, INK);
+    c.rect(x - 9, y + 3, 18, 21, WOOD);
+    for (colour, more) in [(INK, 1), (0xFFA8553A, 0)] {
+        for row in 0..6 {
+            let half = 1 + row * 2 + more;
+            c.rect(x - half, y - 1 + row - more, half * 2, 1 + 2 * more, colour);
+        }
+    }
+    c.rect(x - 3, y + 2, 6, 6, INK);
+    c.rect(x - 2, y + 3, 4, 4, 0xFFB08B66);
+    c.rect(x, y + 3, 1, 4, 0xFF6E452B);
+    let y = y + 16;
+    c.oval(x, y, 7, 7, INK);
     c.oval(x, y, 6, 6, WHITE);
     let minutes = local.rem_euclid(86400) as f64 / 60.0;
     for (turn, long, colour) in [(minutes / 720.0, 3.0, INK), (minutes / 60.0, 5.0, 0xFF5A607A)] {
@@ -889,15 +953,14 @@ fn window(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, sun: Sun) {
     for yy in 0..h {
         for xx in 0..w {
             let (wx, up) = (x + xx, h - 1 - yy);
-            let block = hash(&format!("house {}", wx / 8));
-            let roof = h / 5 + (block % (h as u64 * 2 / 5).max(1)) as i32;
+            let roof = roof(wx, h);
             let spark = hash(&format!("{wx} {yy}"));
             c.dot(
                 wx,
                 y + yy,
                 if up < roof {
                     let lit = wx % 8 % 3 == 1 && up % 3 == 1 && up + 1 < roof && !spark.is_multiple_of(3);
-                    if lit { mix(0xFFFFCF70, mix(house, WHITE, 0.2), light) } else { house }
+                    if lit { mix(mix(house, HOME, 0.3), mix(house, WHITE, 0.2), light) } else { house }
                 } else if spark.is_multiple_of(41) && light < 0.5 {
                     mix(high, WHITE, 0.7 * (1.0 - light * 2.0))
                 } else {
@@ -911,6 +974,33 @@ fn window(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, sun: Sun) {
     c.rect(x + w / 2 - 1, y, 2, h, frame);
     c.rect(x - 3, y + h + 1, w + 6, 2, mix(frame, WHITE, 0.2));
     c.rect(x - 3, y + h + 3, w + 6, 1, 0x60000000);
+}
+
+/// How high the house is that stands at `x` outside, in a window of `h` high.
+fn roof(x: i32, h: i32) -> i32 {
+    h / 5 + (hash(&format!("house {}", x / 8)) % (h as u64 * 2 / 5).max(1)) as i32
+}
+
+/// In the dark: one bright window in the city for each thread that you snoozed. A new one does not
+/// move the others.
+pub fn homes(c: &mut Canvas, p: &Plan, sun: Sun, asleep: usize) {
+    let mut free = vec![];
+    for i in 0..p.cols {
+        let left = at(p, Spot::Desk(i)).0 - WINDOW.0 / 2;
+        for side in (1..WINDOW.0 - 1).filter(|s| (left + s) % 8 % 3 == 1 && (left + s) % 8 < 7) {
+            // Not behind the bar in the middle.
+            if (WINDOW.0 / 2 - 2..=WINDOW.0 / 2).contains(&side) {
+                continue;
+            }
+            for up in (1..roof(left + side, WINDOW.1) - 1).step_by(3) {
+                free.push((hash(&format!("home {i} {side} {up}")), left + side, window_y(p) + WINDOW.1 - 2 - up));
+            }
+        }
+    }
+    free.sort();
+    for (_, x, y) in free.into_iter().take(asleep) {
+        c.rect(x, y, 2, 2, alpha(HOME, 1.0 - sun.light()));
+    }
 }
 
 /// Sun on the floor, below a window.

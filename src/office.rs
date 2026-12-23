@@ -9,7 +9,7 @@ use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State, spare_co
 use crate::props::{self, Props};
 use crate::room::{self, Art, Sun};
 use crate::screen;
-use crate::season::Season;
+use crate::season::{self, Season};
 use crate::tokens::Tokens;
 
 pub const CORRIDOR: i32 = 30;
@@ -21,6 +21,10 @@ const BENCH_SEATS: usize = 15;
 const TOP: i32 = 8;
 /// The cat has its own lane, between the desks and the lounge.
 const LANE: i32 = 14;
+/// Who waits for you for so many seconds gets the cat.
+const LONG: i64 = 600;
+/// The bird of the clock stays out for so many seconds.
+const CUCKOO: i64 = 60;
 const SOFA_W: i32 = 58;
 const SOFA_H: i32 = 46;
 
@@ -486,8 +490,22 @@ impl Worker {
     }
 }
 
+/// The cat rides on the robot, but it goes to who waits for you too long.
+#[derive(Default)]
+struct Cat {
+    x: f32,
+    y: f32,
+    left: bool,
+    /// Where it sits or goes to; none when it belongs on the robot.
+    seat: Option<(f32, f32)>,
+    path: VecDeque<(f32, f32)>,
+    /// It is not on the robot.
+    away: bool,
+}
+
 pub struct Office {
     workers: Vec<Worker>,
+    cat: Cat,
     plan: Plan,
     screen: (i32, i32),
     /// Seconds that a plan with larger pixels was possible.
@@ -496,6 +514,12 @@ pub struct Office {
     room: Canvas,
     sun: Sun,
     season: Season,
+    /// Friday afternoon.
+    drinks: bool,
+    /// How many people are at home, because you snoozed them.
+    asleep: usize,
+    /// When the last routine started.
+    routine: i64,
     used: Vec<Spot>,
     /// A parcel at the door: there is a newer version of this program.
     newer: bool,
@@ -509,6 +533,8 @@ pub struct Office {
     steps: u64,
     /// Seconds since the start: the steps, in an f64 because an f32 stops to count after some weeks.
     time: f64,
+    /// The time of the last step, in Unix seconds.
+    now: i64,
     opened: bool,
     /// The mouse, in screen pixels: who is under it gets a card.
     pub mouse: Option<(i32, i32)>,
@@ -518,12 +544,16 @@ impl Office {
     pub fn new() -> Self {
         Self {
             workers: vec![],
+            cat: Cat::default(),
             plan: Plan::fit((1, 1), Need::default()),
             screen: (0, 0),
             roomy_for: 0,
             room: Canvas::new(1, 1),
             sun: Sun::at(0),
             season: Season::Winter,
+            drinks: false,
+            asleep: 0,
+            routine: 0,
             used: vec![],
             newer: false,
             hat: None,
@@ -535,6 +565,7 @@ impl Office {
             problem: None,
             steps: 0,
             time: 0.0,
+            now: 0,
             opened: false,
             mouse: None,
         }
@@ -550,8 +581,9 @@ impl Office {
         if self.problem.is_some() {
             return; // Keep the last known office on the screen.
         }
-        if news.newer != self.newer {
-            self.newer = news.newer;
+        self.routine = news.routine;
+        if (news.newer, news.asleep) != (self.newer, self.asleep) {
+            (self.newer, self.asleep) = (news.newer, news.asleep);
             self.room.w = 0; // Paint the room again.
         }
         self.accounts = news.accounts.into_iter().map(|a| (a.id.clone(), a)).collect();
@@ -717,6 +749,74 @@ impl Office {
                 (f.x, f.y) = (f.x + w.x - x, f.y + w.y - y);
             }
         }
+        let seat = self.lap();
+        self.cat = Cat { seat, away: seat.is_some(), ..Cat::default() };
+        (self.cat.x, self.cat.y) = seat.unwrap_or_default();
+    }
+
+    /// The place on the floor next to who waits for you the longest, when that is too long.
+    fn lap(&self) -> Option<(f32, f32)> {
+        let waits = |w: &&Worker| w.person.state == State::NeedsYou && w.works() && w.person.since > 0;
+        let first = self.workers.iter().filter(waits).min_by_key(|w| (w.person.since, &w.person.id))?;
+        if self.now - first.person.since < LONG {
+            return None;
+        }
+        // On the free side, and in front of the desk when it stands behind one.
+        let (dx, dy) = [(-20.0, 20.0), (-20.0, 3.0), (18.0, 7.0), (-18.0, 7.0)][first.view as usize];
+        Some((first.x + dx, first.y + dy))
+    }
+
+    /// Where the robot is, and if it goes to the left: one way, a long rest, and back.
+    fn robot(&self) -> (i32, bool) {
+        let long = (self.plan.w - CORRIDOR - 34).max(1) as i64;
+        let at = (self.time * 2.0) as i64 % (4 * long);
+        let left = at >= 2 * long;
+        (CORRIDOR + 8 + if left { long - (at - 2 * long).min(long) } else { at.min(long) } as i32, left)
+    }
+
+    /// The floor under the robot.
+    fn lane(&self) -> i32 {
+        self.plan.lounge_y - 4
+    }
+
+    fn move_cat(&mut self, dt: f32) {
+        let (seat, (robot, left), lane) = (self.lap(), self.robot(), self.lane() as f32);
+        let ride = (robot + 9) as f32;
+        // Not through the big plant in the corner.
+        let hall = CORRIDOR as f32 - 3.0;
+        let cat = &mut self.cat;
+        if seat != cat.seat {
+            cat.seat = seat;
+            if !cat.away {
+                (cat.x, cat.y, cat.away) = (ride, lane, true);
+            }
+            // As people do: along the desks of a row, and through the corridor to another row.
+            let (x, y) = seat.unwrap_or((hall, lane));
+            let side = if (cat.y - y).abs() < 5.5 { cat.x } else { hall };
+            cat.path = [(side, cat.y), (side, y), (x, y)].into();
+        }
+        let mut step = 40.0 * dt;
+        while let Some(&(tx, ty)) = cat.path.front() {
+            let (dx, dy) = (tx - cat.x, ty - cat.y);
+            let far = dx.abs() + dy.abs();
+            if dx.abs() > 0.01 {
+                cat.left = dx < 0.0;
+            }
+            if far > step {
+                (cat.x, cat.y) = (cat.x + dx / far * step, cat.y + dy / far * step);
+                return;
+            }
+            step -= far;
+            (cat.x, cat.y) = (tx, ty);
+            cat.path.pop_front();
+        }
+        if cat.away && cat.seat.is_none() {
+            // Back in the lane: the robot is slower.
+            let dx = ride - cat.x;
+            cat.left = if dx.abs() > step { dx < 0.0 } else { left };
+            cat.x += dx.clamp(-step, step);
+            cat.away = dx.abs() > step;
+        }
     }
 
     /// Screen size in pixels. Cheap when nothing changed.
@@ -777,11 +877,13 @@ impl Office {
     pub fn lively(&self) -> bool {
         let moves = |f: &Float| !f.seated && (f.end.is_some() || f.age < 1.0 || f.vx.abs() + f.vy.abs() > 8.0);
         let busy = |w: &Worker| !w.path.is_empty() || w.party.is_some() || w.floats.iter().any(moves);
-        self.workers.iter().any(|w| w.spot.is_some() && busy(w))
+        let strolls = !self.cat.path.is_empty() || (self.cat.away && self.cat.seat.is_none());
+        strolls || self.workers.iter().any(|w| w.spot.is_some() && busy(w))
     }
 
     /// One step of 1/12 second.
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self, unix: i64) {
+        self.now = unix;
         let dt = 1.0 / STEPS_PER_SECOND as f32;
         self.steps += 1;
         self.time = self.steps as f64 / STEPS_PER_SECOND as f64;
@@ -820,25 +922,29 @@ impl Office {
             float_on(w, &self.plan, self.time, dt);
         }
         self.workers.retain(|w| !(w.leaves() && w.path.is_empty()));
+        self.move_cat(dt);
     }
 
     // ── Paint ───────────────────────────────────────────────────
 
     pub fn paint(&mut self, c: &mut Canvas, unix: i64) {
         let local = crate::local(unix);
-        let (sun, season) = (Sun::at(local), Season::at(local));
+        let (sun, season, drinks) = (Sun::at(local), Season::at(local), season::drinks(local));
         let places = || (0..self.plan.desks()).map(Spot::Desk).chain((0..self.plan.sofas()).map(Spot::Sofa));
         let used: Vec<Spot> = places().filter(|s| self.workers.iter().any(|w| w.spot == Some(*s))).collect();
-        if (self.room.w, sun, season) != (self.plan.w, self.sun, self.season) || used != self.used {
+        let same = (sun, season, drinks) == (self.sun, self.season, self.drinks) && used == self.used;
+        if self.room.w != self.plan.w || !same {
             let parcel = self.newer.then_some(&self.props.parcel);
-            self.room =
-                room::paint(&self.plan, &self.art, (sun, season), &used, parcel, &self.limits, self.tokens.as_ref());
+            let (limits, tokens) = (&self.limits, self.tokens.as_ref());
+            self.room = room::paint(&self.plan, &self.art, (sun, season, drinks), &used, parcel, limits, tokens);
+            room::homes(&mut self.room, &self.plan, sun, self.asleep);
             self.hat = season.hat().map(props::draw);
-            (self.sun, self.season, self.used) = (sun, season, used);
+            (self.sun, self.season, self.drinks, self.used) = (sun, season, drinks, used);
         }
         (c.w, c.h) = (self.plan.w, self.plan.h);
         c.px.clone_from(&self.room.px);
-        room::alive(c, &self.plan, season, &self.used, local, self.second(0));
+        let cuckoo = (0..CUCKOO).contains(&(unix - self.routine));
+        room::alive(c, &self.plan, &self.art, season, &self.used, (local, self.second(0)), cuckoo);
         for dock in &self.plan.docks {
             dock.marks(c, &self.limits, unix);
         }
@@ -862,11 +968,21 @@ impl Office {
                 }
             }
         }
-        // The lane of the cat is in front of the desks and behind the lounge.
-        let (desks, lounge) = order.split_at(order.partition_point(|w| w.y < self.plan.lounge_y as f32));
-        desks.iter().for_each(|w| self.paint_person(c, w));
-        self.paint_cat(c);
-        lounge.iter().for_each(|w| self.paint_person(c, w));
+        // The lane of the robot is in front of the desks and behind the lounge. The cat can be further away.
+        let (robot, cat) = (self.plan.lounge_y as f32, if self.cat.away { self.cat.y } else { f32::MAX });
+        let behind = |y: f32| order.partition_point(|w| w.y < y);
+        let (robot, cat) = (behind(robot), behind(cat));
+        for (n, w) in order.iter().map(Some).chain([None]).enumerate() {
+            if n == robot {
+                self.paint_robot(c);
+            }
+            if n == cat && self.cat.away {
+                self.paint_cat(c);
+            }
+            if let Some(w) = w {
+                self.paint_person(c, w);
+            }
+        }
         for w in &order {
             for f in &w.floats {
                 self.paint_float(c, f);
@@ -924,26 +1040,48 @@ impl Office {
         ((self.time / seconds + (seed % 7) as f64 * 0.37) as i64 % 2) as i32
     }
 
-    /// A cat on a robot that cleans the floor: one way, a long rest, and back.
-    fn paint_cat(&self, c: &mut Canvas) {
-        let long = (self.plan.w - CORRIDOR - 34).max(1) as i64;
-        let at = (self.time * 2.0) as i64 % (4 * long);
-        let left = at >= 2 * long;
-        let x = CORRIDOR + 8 + if left { long - (at - 2 * long).min(long) } else { at.min(long) } as i32;
-        let y = self.plan.lounge_y - 4;
+    /// A robot that cleans the floor, and mostly the cat on it.
+    fn paint_robot(&self, c: &mut Canvas) {
+        let ((x, left), y) = (self.robot(), self.lane());
         c.oval(x + 9, y + 1, 11, 2, 0x48000000);
         c.pill(x - 1, y - 5, 20, 6, INK);
         c.rect(x, y - 4, 18, 2, 0xFFD5D9E4);
         c.rect(x, y - 2, 18, 2, 0xFF8C93A8);
         c.rect(if left { x + 1 } else { x + 16 }, y - 4, 1, 1, 0xFF5BD17F);
-        let cat = &self.props.cat;
-        // The tail goes up and down.
-        let (tail, lift) = (if left { x + 15 } else { x + 1 }, self.beat(3.0, 0));
-        c.rect(tail - 1, y - 14 + lift, 4, 7, INK);
-        c.rect(tail, y - 13 + lift, 2, 7, 0xFFF28C3A);
-        c.part(cat, (0, 0, cat.w, cat.h), x + 2, y - 14, left);
+        if !self.cat.away {
+            self.paint_long_cat(c, &self.props.cat, (x + 9, y - 3), left);
+        }
+    }
+
+    /// The cat on the floor: it walks, or it sits next to somebody and looks at you.
+    fn paint_cat(&self, c: &mut Canvas) {
+        let (x, y) = (self.cat.x.round() as i32, self.cat.y.round() as i32);
+        c.oval(x, y, 8, 2, 0x48000000);
+        if !self.cat.path.is_empty() || self.cat.seat.is_none() {
+            let feet = if (self.time * 4.0) as i64 % 2 == 0 { &self.props.cat } else { &self.props.step };
+            return self.paint_long_cat(c, feet, (x, y + 1), self.cat.left);
+        }
+        let (cat, lift) = (&self.props.sits, self.beat(3.0, 0));
+        c.blit(cat, x - 5, y + 1 - cat.h);
+        // Its tail lies on the floor, and the tip goes up and down.
+        for (colour, fat) in [(INK, 1), (0xFFF28C3A, 0)] {
+            c.rect(x + 2, y - 2 - fat, 5, 2 + 2 * fat, colour);
+            c.rect(x + 6, y - 4 - lift - fat, 2, 3 + lift + 2 * fat, colour);
+        }
         if let Some(hat) = &self.hat {
-            c.blit(hat, if left { x + 5 } else { x + 13 } - hat.w / 2, y - 11 - hat.h);
+            c.blit(hat, x - 2 - hat.w / 2, y + 4 - cat.h - hat.h);
+        }
+    }
+
+    /// The cat from the side. (x, y) is the middle of its feet.
+    fn paint_long_cat(&self, c: &mut Canvas, cat: &Sprite, (x, y): (i32, i32), left: bool) {
+        // The tail goes up and down.
+        let (tail, lift) = (if left { x + 6 } else { x - 8 }, self.beat(3.0, 0));
+        c.rect(tail - 1, y - 11 + lift, 4, 7, INK);
+        c.rect(tail, y - 10 + lift, 2, 7, 0xFFF28C3A);
+        c.part(cat, (0, 0, cat.w, cat.h), x - 7, y - cat.h, left);
+        if let Some(hat) = &self.hat {
+            c.blit(hat, if left { x - 4 } else { x + 4 } - hat.w / 2, y - 8 - hat.h);
         }
     }
 
@@ -1562,7 +1700,7 @@ mod tests {
     fn run(o: &mut Office, seconds: f32) {
         let mut c = Canvas::new(1, 1);
         for _ in 0..(seconds * 12.0) as i32 {
-            o.tick();
+            o.tick(0);
             o.paint(&mut c, 0);
         }
     }
@@ -1681,7 +1819,7 @@ mod tests {
                 .collect(),
         ));
         for _ in 0..5 * STEPS_PER_SECOND {
-            o.tick();
+            o.tick(0);
         }
         let mut c = Canvas::new(1, 1);
         o.paint(&mut c, 0);
@@ -1844,6 +1982,77 @@ mod tests {
     }
 
     #[test]
+    fn the_cat_sits_with_who_waits_the_longest() {
+        let mut o = Office::new();
+        o.resize(1600, 900);
+        let asks = |id: &str, since: i64| Person { since, ..person(id, State::NeedsYou, vec![]) };
+        let mut c = Canvas::new(1, 1);
+        let mut at = |o: &mut Office, unix: i64| {
+            for _ in 0..60 * STEPS_PER_SECOND {
+                o.tick(unix);
+                o.paint(&mut c, unix);
+            }
+            assert!(!o.lively(), "the cat is where it wants to be");
+            let near = |w: &&Worker| (w.x - o.cat.x).abs() < 24.0 && (w.y - o.cat.y).abs() < 24.0;
+            o.workers.iter().filter(|_| o.cat.away).find(near).map(|w| w.person.id.clone())
+        };
+        // Four desks: each way to sit. Nobody knows since when the first one waits.
+        o.update(news(vec![
+            asks("a", 0),
+            asks("b", 1500),
+            asks("c", 1400),
+            asks("d", 1600),
+            person("e", WORK, vec![]),
+        ]));
+        assert_eq!(at(&mut o, 1999), None, "not long enough");
+        assert_eq!(at(&mut o, 2000).as_deref(), Some("c"));
+        assert_eq!(at(&mut o, 9000).as_deref(), Some("c"), "it stays");
+        o.resize(1280, 800);
+        assert!(!o.lively(), "in another window it sits there at once");
+        assert_eq!(at(&mut o, 9000).as_deref(), Some("c"));
+        o.update(news(vec![asks("b", 1500), person("c", WORK, vec![]), asks("d", 1600)]));
+        o.tick(9000);
+        let hall = o.cat.path.iter().any(|p| p.0 < CORRIDOR as f32);
+        assert!(!hall, "they are in one row");
+        assert_eq!(at(&mut o, 9000).as_deref(), Some("b"), "the next one");
+        o.update(news(vec![person("b", WORK, vec![]), asks("d", 1600)]));
+        assert_eq!(at(&mut o, 9000).as_deref(), Some("d"));
+        o.update(news(vec![person("b", WORK, vec![]), person("d", WORK, vec![])]));
+        assert_eq!(at(&mut o, 9000), None, "back on the robot");
+        assert!(!o.cat.away);
+    }
+
+    #[test]
+    fn the_bird_the_lights_and_the_drinks_come_and_go() {
+        let mut o = Office::new();
+        o.resize(1600, 900);
+        let mut look = |asleep: usize, routine: i64, unix: i64| {
+            o.update(Snapshot { asleep, routine, ..news(vec![]) });
+            let mut c = Canvas::new(1, 1);
+            o.paint(&mut c, unix);
+            c.px
+        };
+        let other = |a: &[Rgb], b: &[Rgb]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        // 11 June 2027 is a Friday. The clocks of the test follow this Mac.
+        let time = |day: &str, hour: i64| {
+            let unix = season::day(day).unwrap() * 86400 + hour * 3600;
+            unix - (crate::local(unix) - unix)
+        };
+        let night = time("2027-06-10", 1);
+        let dark = look(0, 0, night);
+        assert!(other(&dark, &look(1, 0, night)) >= 4, "a light in the city");
+        assert!(other(&look(1, 0, night), &look(9, 0, night)) >= 32);
+        assert_eq!(other(&look(100_000, 0, night), &look(200_000, 0, night)), 0, "the city is full");
+        assert!(other(&dark, &look(0, night - 59, night)) > 9, "a routine just started");
+        for routine in [night - 60, night + 1] {
+            assert_eq!(other(&dark, &look(0, routine, night)), 0);
+        }
+        // The same place in another week, so only the drinks differ much from the cooler.
+        let [thursday, friday] = ["2027-06-10", "2027-06-11"].map(|day| look(0, 0, time(day, 16)));
+        assert!(other(&thursday, &friday) > 200);
+    }
+
+    #[test]
     fn who_is_read_goes_to_play() {
         let mut o = Office::new();
         o.resize(1600, 900);
@@ -1903,7 +2112,7 @@ mod tests {
                 let mut plans = vec![];
                 for n in [work, work - 1, work, work - 1, work] {
                     o.update(people(n, work + rest));
-                    (0..62 * STEPS_PER_SECOND).for_each(|_| o.tick());
+                    (0..62 * STEPS_PER_SECOND).for_each(|_| o.tick(0));
                     plans.push(o.plan.clone());
                 }
                 assert!(plans[1..].iter().all(|p| *p == plans[1]), "{screen:?} {work} {rest} {plans:?}");
@@ -1920,7 +2129,7 @@ mod tests {
         o.update(news(vec![person("x", State::Working(Act::Think), vec![intern("1", None, None)])]));
         o.steps = 365 * 86400 * STEPS_PER_SECOND;
         assert!(o.lively(), "the balloon goes up");
-        (0..10 * STEPS_PER_SECOND).for_each(|_| o.tick());
+        (0..10 * STEPS_PER_SECOND).for_each(|_| o.tick(0));
         assert_eq!(o.time, 365.0 * 86400.0 + 10.0);
         assert!((o.workers[0].floats[0].x - o.workers[0].x).abs() < 40.0);
         assert!(!o.lively(), "now it only sways");

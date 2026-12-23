@@ -14,6 +14,7 @@ pub enum Season {
     Easter,
     KingsDay,
     Halloween,
+    Sinterklaas,
     Christmas,
 }
 
@@ -32,6 +33,7 @@ impl Season {
         let sunday = today.rem_euclid(7) == 3;
         match (month, day) {
             (12, 31) | (1, 1) => NewYear,
+            (12, 5) => Sinterklaas,
             (12, _) => Christmas,
             (2, 14) => Valentine,
             // It is one day earlier when the 27th is a Sunday.
@@ -48,7 +50,12 @@ impl Season {
     }
 
     pub fn snows(self) -> bool {
-        matches!(self, Winter | Valentine | Christmas | NewYear)
+        self == Winter || self == Valentine || self.lights()
+    }
+
+    /// The tree and the small lights of December.
+    pub fn lights(self) -> bool {
+        matches!(self, Sinterklaas | Christmas | NewYear)
     }
 
     /// The colours of what falls past the windows: snow, blossom or leaves.
@@ -57,7 +64,7 @@ impl Season {
             Summer => &[],
             Spring | Easter | KingsDay => &[0xFFF2B5C4, 0xFFF8DDE4],
             Autumn | Halloween => &[0xFFD9822B, 0xFFB5522A, 0xFFE0B040],
-            Winter | Valentine | Christmas | NewYear => &[WHITE, 0xA0F2F0E6],
+            Winter | Valentine | Sinterklaas | Christmas | NewYear => &[WHITE, 0xA0F2F0E6],
         }
     }
 
@@ -88,10 +95,17 @@ impl Season {
             Easter => &["w..w", "p..p", "p..p", "w..w"],
             KingsDay => &["y.y.y", "yyyyy", "yryby"],
             Halloween => &["...v...", "..vvv..", "..ooo..", "vvvvvvv"],
+            // A mitre.
+            Sinterklaas => &["..r..", ".ryr.", "ryyyr", "rryrr", "yyyyy"],
             Christmas => &["..w..", "..r..", ".rrr.", "wwwww"],
             Spring | Autumn => return None,
         })
     }
+}
+
+/// On Friday there are drinks from four o'clock. For a local time in Unix seconds.
+pub fn drinks(local: i64) -> bool {
+    local.div_euclid(86400).rem_euclid(7) == 1 && local.rem_euclid(86400) >= 16 * 3600
 }
 
 /// Year, month and day for a count of days since 1970.
@@ -130,6 +144,9 @@ mod tests {
         for (text, season) in [
             ("2026-11-30", Autumn),
             ("2026-12-01", Christmas),
+            ("2026-12-04", Christmas),
+            ("2026-12-05", Sinterklaas),
+            ("2026-12-06", Christmas),
             ("2026-12-30", Christmas),
             ("2026-12-31", NewYear),
             ("2027-01-01", NewYear),
@@ -159,5 +176,13 @@ mod tests {
             assert_eq!(on(text), season, "{text}");
         }
         assert_eq!(day("2027-02-30"), None);
+    }
+
+    #[test]
+    fn the_drinks_are_on_friday_from_four() {
+        let at = |text: &str, hour: i64| drinks(day(text).unwrap() * 86400 + hour * 3600);
+        // 11 June 2027 is a Friday.
+        assert!(at("2027-06-11", 16) && at("2027-06-11", 23));
+        assert!(!at("2027-06-11", 15) && !at("2027-06-10", 17) && !at("2027-06-12", 0));
     }
 }

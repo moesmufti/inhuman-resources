@@ -91,6 +91,18 @@ T3 Code opens that thread: also the shortest way to who needs you.
 <td width="190" align="center"><img src="assets/readme/cat.png" width="130" alt=""></td>
 <td><b>A cat on a robot vacuum cleaner.</b> It means a cat on a robot vacuum cleaner.</td>
 </tr>
+<tr>
+<td width="190" align="center"><img src="assets/readme/waits.png" width="160" alt=""></td>
+<td><b>The cat sits next to somebody.</b> That one waits for you the longest, and for more than 10 minutes. After your answer the cat goes to the next one, or back to its robot.</td>
+</tr>
+<tr>
+<td width="190" align="center"><img src="assets/readme/cuckoo.png" width="100" alt=""></td>
+<td><b>The bird is out of the clock.</b> A scheduled task of T3 Code on this Mac started in the last minute.</td>
+</tr>
+<tr>
+<td width="190" align="center"><img src="assets/readme/homes.png" width="150" alt=""></td>
+<td><b>Bright windows in the city.</b> In the dark, one for each thread that you snoozed: those people are at home.</td>
+</tr>
 </table>
 
 People go home when you settle the thread in T3 Code, or after 4 hours. A thread that you snooze goes
@@ -169,6 +181,10 @@ And it knows the date. You do not have to do anything:
 <td width="50%" valign="top"><img src="assets/readme/newyear.png" alt=""><br><b>New Year</b>, 31 December and 1 January. Slow fireworks in the dark.</td>
 <td width="50%" valign="top"><img src="assets/readme/valentine.png" alt=""><br><b>Valentine's Day</b>, 14 February.</td>
 </tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/sinterklaas.png" alt=""><br><b>Sinterklaas</b>, 5 December. A shoe with a carrot stands next to the door.</td>
+<td width="50%" valign="top"><img src="assets/readme/drinks.png" alt=""><br><b>Friday</b>, from four o'clock. Beer and <i>bitterballen</i> in the place of the water cooler.</td>
+</tr>
 </table>
 
 The cat has a hat for most of them.
@@ -198,6 +214,7 @@ So you see from the sofa if somebody needs you.
   list for its own start, in `~/Library/Application Support/t3code-v2/IndexedDB`. The office reads
   that copy as plain files. It does not connect to the machine, and it takes the same things:
   titles, states, the names and colours of the accounts, and the tokens of each day.
+- For the bird of the clock it takes one time from the scheduled tasks: when the last one started.
 - For the whiteboard it reads the files in which T3 Code keeps its token count,
   `usage-scan-cache-v21.json` and `usage-cursor-account-cache-v2.json` next to the state file: times
   and numbers, no text. It reads them again only when T3 Code counted again.
@@ -237,7 +254,7 @@ So you see from the sofa if somebody needs you.
 
 ## Change it
 
-The program is small: about 7,500 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
+The program is small: about 8,000 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
 the rules of the house, for people and for agents.
 
 | File | Content |

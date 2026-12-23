@@ -145,6 +145,10 @@ pub struct Snapshot {
     pub limits: Vec<Limit>,
     /// How many tokens the work took, when T3 Code counted them.
     pub tokens: Option<Tokens>,
+    /// How many threads you snoozed. Their people are at home.
+    pub asleep: usize,
+    /// When the last routine of this Mac started, in Unix seconds; 0 when nobody knows.
+    pub routine: i64,
     /// There is a newer version of this program.
     pub newer: bool,
     pub problem: Option<String>,
@@ -158,6 +162,11 @@ const LIVE: &str = "('preparing', 'starting', 'running', 'waiting')";
 /// A failed read is no news in this time: T3 Code can have its file for itself for a moment.
 #[cfg(target_os = "macos")]
 const PATIENCE: Duration = Duration::from_secs(5);
+/// The last run `x` of a thread, without the messages that wait or that never started. A held message
+/// can run after a later one.
+const LAST: &str = "x.status <> 'queued'
+    AND NOT (x.status = 'cancelled' AND json_extract(x.payload_json, '$.startedAt') IS NULL)
+    ORDER BY (x.completed_at IS NULL) DESC, x.completed_at DESC, x.ordinal DESC LIMIT 1";
 const ENDED: &str = "('completed', 'failed', 'cancelled', 'interrupted', 'rolled_back')";
 
 /// Read again and again, and send each change. Runs until the receiver is gone.
@@ -203,6 +212,8 @@ pub struct Source {
     settings: PathBuf,
     far: Far,
     counter: Counter,
+    /// When the last routine started. T3 Code deletes a routine for one time when it is done.
+    routine: i64,
     stamps: ([Stamp; 2], far::Stamp),
     read_at: Option<Instant>,
 }
@@ -214,6 +225,7 @@ impl Source {
             settings: home.join("settings.json"),
             far: Far::new(home),
             counter: Counter::new(home),
+            routine: 0,
             stamps: Default::default(),
             read_at: None,
         }
@@ -240,7 +252,12 @@ impl Source {
         // Settings that it cannot read cost the names and the colours, not the office.
         let settings = std::fs::read_to_string(&self.settings).unwrap_or_default();
         snapshot.accounts = accounts(&db, &settings).unwrap_or_default();
-        let (people, accounts, limits) = self.far.read();
+        // These two only light a window and move a bird: without them the office goes on.
+        snapshot.asleep = asleep(&db, &snapshot.people).unwrap_or(0);
+        self.routine = self.routine.max(routine(&db).unwrap_or(0));
+        snapshot.routine = self.routine;
+        let (people, accounts, limits, asleep) = self.far.read();
+        snapshot.asleep += asleep;
         snapshot.limits = limits;
         snapshot.people.extend(people);
         snapshot.accounts.extend(accounts);
@@ -427,10 +444,7 @@ fn read(db: &Connection) -> Result<Snapshot> {
              FROM wanted CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = wanted.thread_id
              LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
                SELECT run_id FROM orchestration_v2_projection_runs x
-               WHERE x.thread_id = t.thread_id AND x.status <> 'queued'
-                 AND NOT (x.status = 'cancelled' AND json_extract(x.payload_json, '$.startedAt') IS NULL)
-               -- A held message can run after a later one.
-               ORDER BY (x.completed_at IS NULL) DESC, x.completed_at DESC, x.ordinal DESC LIMIT 1)
+               WHERE x.thread_id = t.thread_id AND {LAST})
              WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
                AND coalesce(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
              ORDER BY t.created_at, t.thread_id"
@@ -457,6 +471,31 @@ fn read(db: &Connection) -> Result<Snapshot> {
         }
     }
     Ok(Snapshot { people, ..Default::default() })
+}
+
+/// How many threads you snoozed, without the ones that are in the office again. The conditions have
+/// the form of an index of T3 Code that holds all of them, so this reads only the threads that you
+/// snoozed. As in `read`, a failure after that wakes a thread.
+fn asleep(db: &Connection, people: &[Person]) -> Result<usize> {
+    let of = |path: &str| format!("CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.{path}') END");
+    let mut threads = db.prepare(&format!(
+        "SELECT thread_id FROM orchestration_v2_projection_threads t
+         WHERE deleted_at IS NULL AND archived_at IS NULL
+           AND {} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND {} IS NULL AND coalesce({}, '') <> 'subagent'
+           AND NOT coalesce((
+             SELECT x.status = 'failed' AND x.completed_at > coalesce(json_extract(t.payload_json, '$.snoozedAt'), '')
+             FROM orchestration_v2_projection_runs x WHERE x.thread_id = t.thread_id AND {LAST}), 0)",
+        of("snoozedUntil"),
+        of("settledAt"),
+        of("lineage.relationshipToParent")
+    ))?;
+    let ids = threads.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>>>()?;
+    Ok(ids.iter().filter(|id| people.iter().all(|p| p.id != **id)).count())
+}
+
+/// When the last routine started. T3 Code has some tens of them at most.
+fn routine(db: &Connection) -> Result<i64> {
+    db.query_row("SELECT coalesce(unixepoch(max(last_run_at)), 0) FROM scheduled_tasks", [], |r| r.get(0))
 }
 
 /// What T3 Code says about a thread, on this Mac or on a linked machine.
@@ -597,7 +636,8 @@ mod tests {
           kind TEXT, created_at TEXT);
         CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT);
         CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, run_id TEXT, ordinal INTEGER, type TEXT,
-          status TEXT, payload_json TEXT);";
+          status TEXT, payload_json TEXT);
+        CREATE TABLE scheduled_tasks (last_run_at TEXT);";
 
     struct Desk(Connection);
 
@@ -747,6 +787,28 @@ mod tests {
         }
         d.thread("awake", "completed", "-5 minutes", &over);
         assert_eq!(d.state("awake"), Some(State::Done { unread: true }));
+        // At home: the first three, and not a thread that is settled, or an intern.
+        d.thread("settled", "completed", "-5 minutes", &asleep.replace('{', r#"{"settledAt":"x","#));
+        let intern = asleep.replace('{', r#"{"lineage":{"relationshipToParent":"subagent"},"#);
+        d.thread("intern", "completed", "-5 minutes", &intern);
+        // It failed after you snoozed it, so it is awake, but that is so long ago that nobody is here.
+        let long = format!(r#"{{"snoozedAt":"{}","snoozedUntil":"2999-01-01T00:00:00.000Z"}}"#, d.time("-9 hours"));
+        d.thread("failed long ago", "failed", "-5 hours", &long);
+        assert_eq!(d.state("failed long ago"), None);
+        assert_eq!(super::asleep(&d.0, &read(&d.0).unwrap().people), Ok(3));
+    }
+
+    #[test]
+    fn the_last_routine_counts() {
+        let d = Desk::new();
+        assert_eq!(routine(&d.0), Ok(0), "no routines");
+        let add = "INSERT INTO scheduled_tasks VALUES (?)";
+        d.0.execute(add, [None::<String>]).unwrap();
+        assert_eq!(routine(&d.0), Ok(0), "it never ran");
+        for ago in ["-9 minutes", "-2 minutes", "-5 hours"] {
+            d.0.execute(add, [d.time(ago)]).unwrap();
+        }
+        assert!((119..=121).contains(&(crate::unix_now() - routine(&d.0).unwrap())));
     }
 
     #[test]

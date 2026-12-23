@@ -27,6 +27,32 @@ const CAT: [&str; 9] = [
     ".wwoooowwo..",
 ];
 
+/// The cat with its feet together: every other step of its walk.
+const STEP: [&str; 9] = [
+    "........o..o",
+    "........oooo",
+    "........okok",
+    "..ooooo.oppo",
+    ".oooOoOoooo.",
+    "ooOoOoOoooo.",
+    "ooOooooooow.",
+    "oooooooooow.",
+    "ww..oo..ww..",
+];
+
+/// The cat next to somebody. It looks at you.
+const SITS: [&str; 12] = [
+    "o...o..", "oo.oo..", "ooooo..", "okoko..", "oopoo..", ".www...", ".owoO..", "oowooo.", "oowooO.", "oowoooo",
+    "oowoooo", "wwowwoo",
+];
+
+/// Somebody waits for Sinterklaas: a wooden shoe with a carrot.
+pub const SHOE: [&str; 8] =
+    [".g.g....", "..g.....", ".ooo....", ".ooo....", "yyooy...", "yyyyyy.y", "yyyryyyy", ".yyyyyy."];
+
+/// The bird of the clock.
+pub const BIRD: [&str; 5] = [".bbb.", "bkbkb", "bbybb", "bwwwb", ".www."];
+
 const CLOUD: [&str; 7] = [
     ".....sss......",
     "...ssssss.ss..",
@@ -76,6 +102,8 @@ fn colour(b: u8) -> Rgb {
 pub struct Props {
     toys: Vec<Sprite>,
     pub cat: Sprite,
+    pub step: Sprite,
+    pub sits: Sprite,
     pub cloud: Sprite,
     pub bulb: Sprite,
     pub parcel: Sprite,
@@ -90,6 +118,8 @@ impl Props {
         Self {
             toys: TOYS.map(draw).into(),
             cat: draw(&CAT),
+            step: draw(&STEP),
+            sits: draw(&SITS),
             cloud: draw(&CLOUD),
             bulb: draw(&BULB),
             parcel: draw(&PARCEL),
