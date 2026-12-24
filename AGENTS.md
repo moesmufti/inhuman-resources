@@ -29,9 +29,10 @@
    an error, and the two figures on the whiteboard.
    The batteries show levels and pace marks. Keep percentages on the card under the mouse.
 10. The office is for the corner of the eye, so it is calm. Nothing blinks, a thing that always moves
-    changes about one time per second (`Office::second`), a game without players is off, and
-    `Canvas::soften` takes the edge off all colours. Only who needs you is bright. Paint a thing that
-    never moves in `room::paint`.
+    changes about one time per second (`Office::second`), and a game without players is off. The colours
+    are soft: `draw::tone` does that for the colour of an account. Only who needs you is bright, and
+    nothing else in the room is amber. Paint a thing that never moves in `room::paint`: `Canvas::again`
+    paints only the parts where a shape or the light changed.
 11. On the lock screen: no titles, no keys, no mouse. On the main display, which is also the only one
     when there is one, the office goes away when somebody presses a key or clicks: nothing may hide
     the password field from who wants to unlock the Mac. On another display it stays.

@@ -283,11 +283,9 @@ cargo clippy --release
 
 ## Credits
 
-The idea, the people and the furniture come from
-[Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents) by Pablo De Lucca (MIT). Its people
-are based on [MetroCity](https://jik-a-4.itch.io/metrocity-free-topdown-character-pack) by JIK-A-4
-(CC0). The code here is new, except for the table of skin colours from Pixel Agents and the
-classic 5x7 font table. See [LICENSE](LICENSE).
+The idea comes from [Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents) by Pablo De Lucca
+(MIT). The people, the furniture and the code here are new, except for the classic 5x7 font table: that
+one is only for a picture that is not made on a Mac. See [LICENSE](LICENSE).
 
 This is an unofficial hobby project. It is not a part of T3 Code or Pixel Agents, and it is not
 affiliated with, endorsed by, or maintained by T3 Tools, Inc. or the makers of Pixel Agents.
