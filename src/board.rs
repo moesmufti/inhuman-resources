@@ -1,6 +1,6 @@
 //! The whiteboard in the lounge: the tokens of the last 24 hours, and of all time.
 
-use crate::draw::{Canvas, INK, Rgb, WHITE, text_w};
+use crate::draw::{Canvas, Paint, Rgb, Shape, WHITE, text_w};
 use crate::season::date;
 use crate::tokens::{Tokens, short};
 
@@ -8,13 +8,68 @@ pub const WIDTH: i32 = 48;
 pub const HEIGHT: i32 = 38;
 const SOFT: Rgb = 0xFFB9C0D4;
 /// The markers.
-const BLUE: Rgb = 0xFF2C50A8;
-const GREY: Rgb = 0xFF666E84;
+const BLUE: Rgb = 0xFF2F4F86;
+const GREY: Rgb = 0xFF56616E;
 
-/// One turn of the clock.
-const CLOCK: &[&str] = &["..xxx..", ".x...x.", "x..x..x", "x..xx.x", "x.....x", ".x...x.", "..xxx.."];
-/// Without an end.
-const EVER: &[&str] = &[".xx.xx.", "x..x..x", "x..x..x", ".xx.xx."];
+/// The figures as strokes of a marker, in a box of 4 by 6.
+fn strokes(ch: char) -> &'static [&'static [(f32, f32)]] {
+    match ch {
+        '0' => &[&[(2.0, 0.0), (0.4, 1.4), (0.3, 4.2), (1.9, 6.0), (3.6, 4.4), (3.6, 1.5), (2.0, 0.0)]],
+        '1' => &[&[(0.9, 1.3), (2.2, 0.0), (2.1, 6.0)]],
+        '2' => &[&[(0.4, 1.3), (1.8, 0.0), (3.4, 1.4), (2.4, 3.4), (0.3, 5.9)], &[(0.3, 5.9), (3.7, 5.8)]],
+        '3' => &[&[(0.5, 0.6), (2.2, 0.0), (3.3, 1.5), (1.6, 2.8)], &[(1.6, 2.8), (3.6, 4.2), (2.2, 6.0), (0.3, 5.3)]],
+        '4' => &[&[(2.4, 0.0), (0.3, 4.0)], &[(0.3, 4.0), (3.8, 3.9)], &[(2.9, 2.2), (2.8, 6.0)]],
+        '5' => &[
+            &[(3.4, 0.1), (0.9, 0.2)],
+            &[(0.9, 0.2), (0.6, 2.7)],
+            &[(0.6, 2.7), (2.4, 2.3), (3.6, 4.2), (2.0, 6.0), (0.3, 5.4)],
+        ],
+        '6' => &[&[(3.0, 0.1), (0.9, 2.2), (0.4, 4.4), (1.9, 6.0), (3.5, 4.4), (2.1, 3.0), (0.6, 3.9)]],
+        '7' => &[&[(0.3, 0.1), (3.6, 0.1)], &[(3.6, 0.1), (1.4, 6.0)]],
+        '8' => &[&[
+            (2.0, 2.8),
+            (0.6, 1.4),
+            (2.0, 0.0),
+            (3.3, 1.4),
+            (2.0, 2.8),
+            (0.3, 4.5),
+            (2.0, 6.0),
+            (3.7, 4.5),
+            (2.0, 2.8),
+        ]],
+        '9' => &[&[(3.4, 2.0), (1.9, 3.2), (0.5, 1.7), (2.0, 0.0), (3.5, 1.7), (3.0, 4.2), (1.6, 6.0)]],
+        'B' => &[
+            &[(0.5, 0.1), (0.5, 5.9)],
+            &[(0.5, 0.1), (2.9, 0.6), (2.6, 2.6), (0.5, 2.9)],
+            &[(0.5, 2.9), (3.6, 3.6), (3.0, 5.6), (0.5, 5.9)],
+        ],
+        'M' => &[
+            &[(0.2, 6.0), (0.5, 0.1)],
+            &[(0.5, 0.1), (2.0, 3.6)],
+            &[(2.0, 3.6), (3.6, 0.1)],
+            &[(3.6, 0.1), (3.9, 6.0)],
+        ],
+        'K' => &[&[(0.5, 0.0), (0.5, 6.0)], &[(3.5, 0.2), (0.6, 3.4)], &[(1.5, 2.6), (3.7, 6.0)]],
+        'T' => &[&[(0.2, 0.1), (3.8, 0.1)], &[(2.0, 0.1), (2.0, 6.0)]],
+        '.' => &[&[(0.1, 5.8), (0.2, 5.9)]],
+        _ => &[],
+    }
+}
+
+fn wide(ch: char) -> f32 {
+    if ch == '.' { 1.9 } else { 6.5 }
+}
+
+fn write(c: &mut Canvas, text: &str, right: f32, y: f32, ink: Rgb) {
+    let mut x = right - text.chars().map(wide).sum::<f32>();
+    for ch in text.chars() {
+        for stroke in strokes(ch) {
+            let at: Vec<_> = stroke.iter().map(|(dx, dy)| (x + dx * 1.22 + (6.0 - dy) * 0.09, y + dy * 1.3)).collect();
+            c.fill(&Shape::curve(&at, 1.15), ink);
+        }
+        x += wide(ch);
+    }
+}
 
 /// What somebody wrote on it.
 pub fn figures(tokens: &Tokens) -> [String; 2] {
@@ -22,34 +77,42 @@ pub fn figures(tokens: &Tokens) -> [String; 2] {
 }
 
 pub fn paint(c: &mut Canvas, (x, y): (i32, i32), [day, all]: &[String; 2]) {
-    let floor = y + HEIGHT;
-    c.oval(x + WIDTH / 2, floor - 1, WIDTH / 2, 3, 0x48000000);
-    for leg in [x + 6, x + WIDTH - 9] {
-        c.rect(leg, y + 26, 3, 10, INK);
-        c.rect(leg + 1, y + 26, 1, 9, 0xFF8C93A8);
-        c.pill(leg - 3, floor - 4, 9, 3, INK);
-        c.rect(leg - 2, floor - 3, 7, 1, 0xFF6B7391);
-        c.rect(leg - 2, floor - 1, 2, 1, INK);
-        c.rect(leg + 3, floor - 1, 2, 1, INK);
-    }
-    c.pill(x, y, WIDTH, 28, INK);
-    c.pill(x + 1, y + 1, WIDTH - 2, 26, 0xFFA3ABBD);
-    c.rect(x + 3, y + 3, WIDTH - 6, 22, 0xFFE6E7E4);
-    c.rect(x + 3, y + 3, WIDTH - 6, 1, 0xFFC9CCD2);
-    // The tray with two markers and the eraser.
-    c.rect(x + 11, y + 26, WIDTH - 22, 3, INK);
-    c.rect(x + 12, y + 27, WIDTH - 24, 1, 0xFF8C93A8);
-    c.rect(x + 14, y + 26, 5, 1, BLUE);
-    c.rect(x + 20, y + 26, 5, 1, GREY);
-    c.rect(x + 28, y + 25, 5, 2, 0xFF8A5E46);
-    for (row, sign, text, ink) in [(y + 6, CLOCK, day, BLUE), (y + 16, EVER, all, GREY)] {
-        for (down, line) in sign.iter().enumerate() {
-            for (right, _) in line.bytes().enumerate().filter(|(_, b)| *b == b'x') {
-                c.dot(x + 6 + right as i32, row + (7 - sign.len() as i32) / 2 + down as i32, ink);
-            }
+    let (x, y, w, floor) = (x as f32, y as f32, WIDTH as f32, (y + HEIGHT) as f32);
+    c.haze((x + 3.0, floor - 2.0, w - 6.0, 2.4), 1.2, 3.0, 0x78060A14);
+    c.in_light(|c| {
+        for leg in [x + 6.5, x + w - 6.5] {
+            c.fill(&Shape::line(&[(leg, y + 20.0), (leg, floor - 2.2)], 1.0), 0xFF6E7984);
+            c.fill(
+                &Shape::line(&[(leg - 4.0, floor - 0.8), (leg, floor - 2.4), (leg + 4.0, floor - 0.8)], 1.1),
+                0xFF59646F,
+            );
         }
-        c.text(text, x + WIDTH - 5 - text_w(text), row, ink);
-    }
+        c.fill(&Shape::round(x, y, w, 28.0, 1.2), Paint::Down(y, 0xFF8A9199, y + 28.0, 0xFF4C555F));
+        c.fill(&Shape::round(x + 0.9, y + 0.9, w - 1.8, 26.2, 0.7), Paint::Down(y, 0xFFB3B9B8, y + 28.0, 0xFF929C9F));
+        // The window in the gloss.
+        c.fill(
+            &Shape::poly(&[(x + 30.0, y + 1.0), (x + 39.0, y + 1.0), (x + 27.0, y + 27.0), (x + 18.0, y + 27.0)]),
+            0x16FFFFFF,
+        );
+        c.fill(&Shape::round(x + 11.0, y + 27.4, w - 22.0, 1.5, 0.5), 0xFF5A646F);
+        c.fill(&Shape::line(&[(x + 14.0, y + 27.0), (x + 18.0, y + 27.0)], 0.9), BLUE);
+        c.fill(&Shape::line(&[(x + 20.5, y + 27.0), (x + 24.5, y + 27.0)], 0.9), GREY);
+        // One turn of the clock, and without an end.
+        let (cx, cy) = (x + 8.4, y + 8.2);
+        let ring: Vec<_> = (0..=16)
+            .map(|n| (n as f32 / 16.0 * 6.4 - 1.2).sin_cos())
+            .map(|(s, k)| (cx + 3.1 * k, cy + 3.1 * s))
+            .collect();
+        c.fill(&Shape::line(&ring, 0.8), BLUE);
+        c.fill(&Shape::line(&[(cx, cy - 1.8), (cx, cy), (cx + 1.4, cy + 0.6)], 0.75), BLUE);
+        let ever: Vec<_> = (0..=28)
+            .map(|n| n as f32 / 28.0 * std::f32::consts::TAU)
+            .map(|t| (cx + 3.9 * t.cos(), y + 19.0 + 1.9 * (2.0 * t).sin()))
+            .collect();
+        c.fill(&Shape::line(&ever, 0.85), GREY);
+        write(c, day, x + w - 4.0, y + 4.4, BLUE);
+        write(c, all, x + w - 4.0, y + 16.2, GREY);
+    });
 }
 
 pub fn hit((left, top): (i32, i32), (x, y): (i32, i32)) -> bool {
@@ -62,9 +125,7 @@ pub fn card(c: &mut Canvas, (left, top): (i32, i32), tokens: &Tokens) {
     let (w, h) = (112, 54);
     let x = (left + WIDTH / 2 - w / 2).clamp(2, (c.w - w - 2).max(2));
     let y = if top > h + 5 { top - h - 4 } else { (top + HEIGHT + 3).min(c.h - h - 2) };
-    c.pill(x + 1, y + 2, w, h, 0x60000000);
-    c.pill(x - 1, y - 1, w + 2, h + 2, INK);
-    c.pill(x, y, w, h, 0xFF262B42);
+    c.panel(x, y, w, h);
     let [today, all] = figures(tokens);
     let rows = [
         ("Tokens", String::new(), WHITE),
@@ -84,11 +145,12 @@ pub fn card(c: &mut Canvas, (left, top): (i32, i32), tokens: &Tokens) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw::INK;
 
     #[test]
     fn the_widest_figures_fit_between_the_signs_and_the_edge() {
         for n in [0, 999, 444_000, 4_440_000, 88_800_000_000, 444_000_000_000] {
-            assert!(text_w(&short(n)) <= WIDTH - 5 - 14, "{}", short(n));
+            assert!(short(n).chars().map(wide).sum::<f32>() <= WIDTH as f32 - 4.0 - 12.8, "{}", short(n));
         }
     }
 

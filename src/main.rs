@@ -6,9 +6,13 @@ mod demo;
 mod draw;
 mod far;
 mod feed;
+mod font;
 #[cfg(target_os = "macos")]
 mod lock;
 mod office;
+#[cfg(target_os = "macos")]
+mod pages;
+mod people;
 mod props;
 mod room;
 mod screen;
@@ -156,11 +160,19 @@ fn picture(file: &str, demo: bool, (w, h): (i32, i32), mouse: Option<(i32, i32)>
         office.tick(now);
     }
     office.paint(&mut canvas, now);
-    let zoom = office.plan().zoom;
+    // As macOS does it in the window: it scales a picture that has fewer pixels.
+    let (scale, (wide, high)) = (canvas.fine / office.plan().zoom, canvas.size());
+    let at = |v: i32, most: i32| {
+        let v = ((v as f32 + 0.5) * scale - 0.5).max(0.0);
+        ((v as i32).min(most - 1), (v as i32 + 1).min(most - 1), v.fract())
+    };
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h {
         for x in 0..w {
-            let p = canvas.px[(y / zoom * canvas.w + x / zoom) as usize];
+            let ((left, right, a), (top, end, b)) = (at(x, wide), at(y, high));
+            let px = |x: i32, y: i32| canvas.px[(y * wide + x) as usize];
+            let p =
+                draw::mix(draw::mix(px(left, top), px(right, top), a), draw::mix(px(left, end), px(right, end), a), b);
             rgb.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
         }
     }

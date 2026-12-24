@@ -1,12 +1,14 @@
 //! A small charging dock for each account. The marks beside the batteries track time.
 
-use crate::draw::{Canvas, INK, Rgb, WHITE, cut, mix, text_w};
+use crate::draw::{Canvas, Paint, Rgb, Shape, WHITE, alpha, cut, hi, lo, text_w, tone};
 use crate::feed::{Limit, Pace, Period};
 
-const STEP: i32 = 10;
-pub const HEIGHT: i32 = 24;
+const STEP: i32 = 11;
+pub const HEIGHT: i32 = 27;
 const BASE: i32 = HEIGHT - 5;
 const SOFT: Rgb = 0xFFB9C0D4;
+/// How wide a battery is.
+const CELL: f32 = 6.8;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dock {
@@ -18,59 +20,84 @@ pub struct Dock {
 
 fn height(period: Period) -> i32 {
     match period {
-        Period::Session => 8,
-        Period::Weekly | Period::Fable => 12,
-        Period::Monthly => 14,
+        Period::Session => 10,
+        Period::Weekly | Period::Fable => 16,
+        Period::Monthly => 18,
     }
+}
+
+/// One low sideboard below all docks of a row.
+pub fn shelves(c: &mut Canvas, docks: &[Dock]) {
+    for row in docks.chunk_by(|a, b| a.y == b.y) {
+        let ends = row.iter().map(|d| (d.x, d.x + d.width()));
+        let (x, end) = ends.fold((i32::MAX, 0), |(a, b), (from, to)| (a.min(from), b.max(to)));
+        let (x, y, w) = (x as f32, (row[0].y + BASE) as f32, (end - x) as f32);
+        c.haze((x + 1.0, y + 3.6, w - 2.0, 1.8), 0.9, 2.2, 0x80060A14);
+        c.in_light(|c| {
+            for foot in [x + 3.0, x + w - 5.0] {
+                c.fill(&Shape::rect(foot, y + 2.6, 2.0, 2.6), 0xFF2E2320);
+            }
+            c.fill(&Shape::round(x, y, w, 3.4, 0.6), Paint::Down(y, 0xFF8A6248, y + 3.4, 0xFF4A352C));
+            c.fill(&Shape::rect(x + 0.6, y, w - 1.2, 0.5), 0xFFB08A68);
+        });
+    }
+}
+
+/// The top and the end of the part with the charge, for a dock at `y`.
+fn window(y: i32, period: Period) -> (f32, f32) {
+    let end = (y + BASE) as f32 - 2.0;
+    (end - height(period) as f32 + 1.6, end)
 }
 
 impl Dock {
     pub fn width(&self) -> i32 {
-        self.count as i32 * STEP + 4
+        self.count as i32 * STEP + 7
     }
 
     fn cells(&self) -> impl Iterator<Item = (usize, i32)> {
         (0..self.count).map(|i| (self.first + i, self.x + 2 + i as i32 * STEP))
     }
 
+    /// One battery for each limit, on a plate in the colour of the account: you also know an empty one.
     pub fn paint(&self, c: &mut Canvas, limits: &[(Limit, Rgb)]) {
-        let (x, y, w) = (self.x, self.y + BASE, self.width());
-        let colour = limits[self.first].1;
-        c.pill(x, y, w, 5, INK);
-        c.rect(x + 1, y + 1, w - 2, 1, 0xFF81889F);
-        c.rect(x + 1, y + 2, w - 2, 2, 0xFF414860);
-        c.rect(x + 3, y + 2, w - 6, 1, colour);
+        let (y, w) = ((self.y + BASE) as f32, self.width() as f32);
+        let colour = tone(limits[self.first].1);
+        let plate = Shape::round(self.x as f32 + 1.6, y - 1.1, w - 5.2, 1.4, 0.5);
+        c.fill(&plate, Paint::Down(y - 1.1, hi(colour, 0.12), y + 0.3, lo(colour, 0.2)));
         for (i, x) in self.cells() {
-            let (limit, _) = &limits[i];
-            let h = height(limit.period);
-            let top = y - h - 1;
-            c.rect(x + 2, top - 4, 4, 3, INK);
-            c.rect(x + 3, top - 3, 2, 1, 0xFFBBBFD0);
-            c.pill(x, top - 2, 8, h + 4, INK);
-            c.rect(x + 1, top - 1, 6, h + 2, 0xFF788097);
-            c.rect(x + 2, top, 4, h, 0xFF303449);
-            let left = i32::from(limit.left());
-            let depth = ((left * h + 50) / 100).max(i32::from(left > 0));
-            if depth > 0 {
-                c.rect(x + 2, top + h - depth, 4, depth, mix(colour, WHITE, 0.18));
-                c.rect(x + 2, top + h - depth, 4, 1, mix(colour, WHITE, 0.42));
+            let limit = &limits[i].0;
+            let (h, x) = (height(limit.period) as f32, x as f32 + 0.9);
+            let (y, wide) = (y - 1.1, CELL);
+            let top = y - h - 1.0;
+            let metal = if limit.period == Period::Fable { 0xFFBF9F63 } else { 0xFF8795A1 };
+            let round = |from: Rgb| Paint::Across(x, hi(from, 0.22), x + wide, lo(from, 0.45));
+            c.fill(&Shape::round(x + wide / 2.0 - 1.3, top - 1.5, 2.6, 2.0, 0.4), round(metal));
+            c.fill(&Shape::round(x, top, wide, h + 1.0, 0.8), round(metal));
+            // The window with the charge, from edge to edge.
+            let (from, end) = window(self.y, limit.period);
+            c.fill(&Shape::rect(x + 0.5, from, wide - 1.0, end - from), 0xFF18212B);
+            let left = f32::from(limit.left()) / 100.0;
+            if left > 0.0 {
+                let deep = (left * (end - from)).max(1.0);
+                c.shine((x + wide / 2.0, end - deep / 2.0), (8.0, deep / 2.0 + 5.0), colour, 0.12);
+                c.fill(
+                    &Shape::rect(x + 0.5, end - deep, wide - 1.0, deep),
+                    Paint::Across(x, hi(colour, 0.16), x + wide, lo(colour, 0.26)),
+                );
             }
-            if limit.period == Period::Fable {
-                c.rect(x + 1, top - 1, 6, 1, 0xFFDBAC60);
-                c.rect(x + 2, top - 3, 4, 1, 0xFFDBAC60);
-            }
+            c.fill(&Shape::rect(x + 1.2, from, 0.7, end - from), alpha(0xFFE8F0F2, 0.20));
         }
     }
 
-    /// The target moves with the clock even if the account is idle.
+    /// The target moves with the clock even if the account is idle: a notch on the edge of the battery.
     pub fn marks(&self, c: &mut Canvas, limits: &[(Limit, Rgb)], unix: i64) {
         for (i, x) in self.cells() {
             let limit = &limits[i].0;
             let Some((target, pace)) = limit.pace(unix) else { continue };
-            let y = self.y + BASE - 1 - (i32::from(target) * height(limit.period) + 50) / 100;
-            c.rect(x + 7, y - 1, 2, 3, INK);
-            let tint = if pace == Pace::Fast { 0xFFEEA469 } else { 0xFFD8D5BD };
-            c.rect(x + 6, y, 3, 1, tint);
+            let (from, end) = window(self.y, limit.period);
+            let tint = if pace == Pace::Fast { 0xFFC27468 } else { 0xFFC4CAC8 };
+            let (x, y) = (x as f32 + 0.9 + CELL, end - f32::from(target) / 100.0 * (end - from));
+            c.fill(&Shape::poly(&[(x - 1.5, y), (x + 0.9, y - 1.3), (x + 0.9, y + 1.3)]), tint);
         }
     }
 
@@ -101,11 +128,9 @@ impl Dock {
         let h = 30 + self.count as i32 * 12;
         let x = (self.x + self.width() / 2 - w / 2).clamp(2, c.w - w - 2);
         let y = if self.y > h + 5 { self.y - h - 4 } else { self.y + HEIGHT + 3 };
-        c.pill(x + 1, y + 2, w, h, 0x60000000);
-        c.pill(x - 1, y - 1, w + 2, h + 2, INK);
-        c.pill(x, y, w, h, 0xFF262B42);
-        c.pill(x + 6, y + 5, 7, 7, colour);
-        c.text(&cut(name, w - 24, false), x + 17, y + 5, WHITE);
+        c.panel(x, y, w, h);
+        c.swatch(x + 6, y + 5, colour);
+        c.text(&cut(name, w - 24, false), x + 16, y + 5, WHITE);
         let right = x + w - 6;
         let pace = if wide { x + 123 } else { x + 82 };
         let right_text = |c: &mut Canvas, text: &str, edge, y, colour| c.text(text, edge - text_w(text), y, colour);
@@ -123,8 +148,7 @@ impl Dock {
         for (i, (limit, _)) in entries.iter().enumerate() {
             let row = y + 29 + i as i32 * 12;
             if i == selected {
-                c.rect(x + 3, row - 2, w - 6, 11, 0xFF373F5A);
-                c.rect(x + 2, row - 2, 2, 11, colour);
+                c.fill(&Shape::round(x as f32 + 2.5, row as f32 - 1.8, w as f32 - 5.0, 11.0, 1.6), 0xFF36434F);
             }
             let label = match limit.period {
                 Period::Session => "5 hours",
@@ -158,6 +182,7 @@ impl Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw::INK;
 
     #[test]
     fn the_mark_moves_with_time_and_disappears_at_reset() {
@@ -175,14 +200,14 @@ mod tests {
             dock.marks(&mut c, &limits, now);
             c.px.chunks_exact(c.w as usize).position(|row| row.iter().any(|&p| p != INK))
         };
-        assert_eq!(marks(0), Some(6));
-        assert_eq!(marks(302400), Some(12));
+        assert_eq!(marks(0), Some(4));
+        assert_eq!(marks(302400), Some(11));
         assert_eq!(marks(604800), None);
     }
 
     #[test]
     fn all_periods_fit_the_dock_and_the_smallest_office() {
-        let dock = Dock { x: 2, y: 115, first: 0, count: 4 };
+        let dock = Dock { x: 30, y: 115, first: 0, count: 4 };
         let limits = [Period::Session, Period::Weekly, Period::Fable, Period::Monthly].map(|period| {
             (Limit { account: "test".into(), period, used: 0.0, reset: Some(604800), minutes: Some(10080) }, WHITE)
         });

@@ -1,7 +1,7 @@
-//! The time of the year. It decides what hangs on the wall, what falls past the windows, what stands in
+//! The time of the year. It decides what hangs along the windows, what falls past the windows, what stands in
 //! the lounge (see `room`), and what the cat wears.
 
-use crate::draw::{Rgb, WHITE};
+use crate::draw::{Paint, Pen, Rgb, Shape, WHITE, hi, lo};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Season {
@@ -20,9 +20,18 @@ pub enum Season {
 
 use Season::*;
 
-type Art = &'static [&'static str];
+const RED: Rgb = 0xFFB4483C;
+const ORANGE: Rgb = 0xFFD07A38;
+const GOLD: Rgb = 0xFFD2A855;
+const PAPER: Rgb = 0xFFE9E4D8;
 
-const HEART: Art = &[".r.r.", "rrrrr", ".rrr.", "..r.."];
+/// Its top is at 0, and it is 5 wide.
+fn heart(p: &mut Pen, c: Rgb) {
+    let half = [(0.0, 0.9), (1.2, 0.0), (2.5, 0.9), (2.0, 2.6), (0.0, 4.6)];
+    let mut all = half.to_vec();
+    all.extend(half[1..4].iter().rev().map(|(x, y)| (-x, *y)));
+    p.fill(Shape::blob(&all), Paint::Down(0.0, hi(c, 0.12), 4.6, lo(c, 0.2)));
+}
 
 impl Season {
     /// For a local time in Unix seconds. A feast goes before the season that it is in.
@@ -62,44 +71,142 @@ impl Season {
     pub fn falls(self) -> &'static [Rgb] {
         match self {
             Summer => &[],
-            Spring | Easter | KingsDay => &[0xFFF2B5C4, 0xFFF8DDE4],
-            Autumn | Halloween => &[0xFFD9822B, 0xFFB5522A, 0xFFE0B040],
+            Spring | Easter | KingsDay => &[0xFFE0B2BC, 0xFFEBD8DA],
+            Autumn | Halloween => &[0xFFC27F3E, 0xFFA45B3A, 0xFFC9A352],
             Winter | Valentine | Sinterklaas | Christmas | NewYear => &[WHITE, 0xA0F2F0E6],
         }
     }
 
-    /// What hangs on a wire along the wall, next to the lights of December.
-    pub fn garland(self) -> &'static [Art] {
+    /// Does something hang on a wire along the windows, next to the lights of December?
+    pub fn hangs(self) -> bool {
+        matches!(self, Valentine | Easter | KingsDay | Halloween)
+    }
+
+    /// Thing number `n` on that wire. It hangs from (0, 0).
+    pub fn garland(self, p: &mut Pen, n: usize) {
         match self {
-            Valentine => &[HEART, &[".p.p.", "ppppp", ".ppp.", "..p.."]],
-            Easter => &[
-                &[".pp.", "pppp", "wwww", "pppp", ".pp."],
-                &[".bb.", "bbbb", "wwww", "bbbb", ".bb."],
-                &[".yy.", "yyyy", "wwww", "yyyy", ".yy."],
-            ],
-            KingsDay => &[&["ooooo", ".ooo.", "..o.."], &["rrrrr", ".www.", "..b.."]],
-            Halloween => {
-                &[&["..g..", ".ooo.", "okoko", "ooooo", ".ooo."], &[".www.", "wkwkw", "wwwww", "wwwww", "w.w.w"]]
+            Valentine => heart(&mut p.scale(1.2, 1.2), [RED, 0xFFC98A86][n % 2]),
+            Easter => {
+                let c = [0xFFB9A3BC, 0xFF93AFBE, 0xFFD3BC82][n % 3];
+                let egg = [(0.0, 0.0), (1.9, 2.0), (2.4, 4.4), (0.0, 6.4), (-2.4, 4.4), (-1.9, 2.0)];
+                p.fill(Shape::blob(&egg), Paint::Across(-2.4, hi(c, 0.2), 2.4, lo(c, 0.24)));
+                p.fill(Shape::curve(&[(-2.1, 3.6), (0.0, 4.3), (2.1, 3.6)], 0.7), PAPER);
             }
-            _ => &[],
+            KingsDay => {
+                let flag = |y: f32| [(-3.6 + y * 0.5, y), (3.6 - y * 0.5, y)];
+                if n.is_multiple_of(2) {
+                    p.fill(
+                        Shape::poly(&[(-3.6, 0.0), (3.6, 0.0), (0.0, 7.2)]),
+                        Paint::Down(0.0, ORANGE, 7.0, lo(ORANGE, 0.2)),
+                    );
+                } else {
+                    for (from, to, c) in [(0.0, 2.0, RED), (2.0, 4.0, PAPER), (4.0, 7.2, 0xFF41597E)] {
+                        let ([a, b], [d, e]) = (flag(from), flag(to));
+                        p.fill(Shape::poly(&[a, b, e, d]), c);
+                    }
+                }
+            }
+            Halloween if n.is_multiple_of(2) => {
+                p.fill(Shape::line(&[(0.0, 0.0), (0.4, 1.6)], 0.8), 0xFF5F6B4C);
+                for (x, dark) in [(-1.7, 0.05), (1.7, 0.25), (0.0, 0.0)] {
+                    p.fill(Shape::disc(x, 3.8, 1.9, 2.4), lo(ORANGE, dark));
+                }
+                for x in [-1.3, 1.3] {
+                    p.fill(Shape::poly(&[(x - 0.7, 3.6), (x + 0.7, 3.6), (x, 2.5)]), 0xFF3A2418);
+                }
+                p.fill(Shape::poly(&[(-1.9, 4.5), (1.9, 4.5), (0.0, 5.5)]), 0xFF3A2418);
+            }
+            Halloween => {
+                // A bat of black paper.
+                let half =
+                    [(0.0, 1.6), (0.7, 0.8), (1.0, 1.8), (3.2, 0.9), (5.0, 2.6), (3.6, 2.8), (2.6, 4.0), (1.4, 3.3)];
+                let mut all = half.to_vec();
+                all.push((0.0, 5.0));
+                all.extend(half[1..].iter().rev().map(|(x, y)| (-x, *y)));
+                p.fill(Shape::poly(&all), 0xFF1D2028);
+            }
+            _ => {}
         }
     }
 
-    /// What the cat has on its head.
-    pub fn hat(self) -> Option<Art> {
-        Some(match self {
-            Winter => &["..w..", ".bbb.", "bbbbb", "wwwww"],
-            Summer => &["..ttt..", "..rrr..", "ttttttt"],
-            NewYear => &["..y..", "..v..", ".vyv.", "vyvyv"],
-            Valentine => HEART,
-            Easter => &["w..w", "p..p", "p..p", "w..w"],
-            KingsDay => &["y.y.y", "yyyyy", "yryby"],
-            Halloween => &["...v...", "..vvv..", "..ooo..", "vvvvvvv"],
+    /// What the cat has on its head: the middle of its lower edge is on (0, 0).
+    pub fn hat(self, p: &mut Pen) {
+        match self {
+            Winter => {
+                let wool = 0xFF5E7F96;
+                p.fill(Shape::disc(0.0, -3.4, 1.0, 1.0), PAPER);
+                p.fill(
+                    Shape::corners(-2.5, -3.0, 5.0, 3.0, [2.3, 2.3, 0.0, 0.0]),
+                    Paint::Across(-2.5, hi(wool, 0.15), 2.5, lo(wool, 0.2)),
+                );
+                p.fill(Shape::round(-2.8, -0.9, 5.6, 1.3, 0.5), PAPER);
+            }
+            Summer => {
+                let straw = 0xFFD9C08C;
+                p.fill(Shape::corners(-2.1, -2.8, 4.2, 2.8, [1.4, 1.4, 0.0, 0.0]), straw);
+                p.fill(Shape::rect(-2.1, -1.1, 4.2, 0.8), RED);
+                p.fill(Shape::disc(0.0, 0.0, 4.4, 0.9), Paint::Down(-0.8, hi(straw, 0.2), 0.8, lo(straw, 0.2)));
+            }
+            NewYear => {
+                p.fill(
+                    Shape::poly(&[(-2.2, 0.2), (0.0, -5.6), (2.2, 0.2)]),
+                    Paint::Across(-2.0, 0xFF5D7FA0, 2.0, 0xFF34506C),
+                );
+                p.fill(
+                    Shape::line(&[(-1.6, -1.2), (1.0, -2.4)], 0.6).and(Shape::line(&[(-0.8, -3.2), (0.4, -3.9)], 0.6)),
+                    GOLD,
+                );
+                p.fill(Shape::disc(0.0, -5.7, 0.8, 0.8), GOLD);
+            }
+            // A bow below its chin.
+            Valentine => {
+                for m in [-1.0, 1.0] {
+                    p.scale(m, 1.0).fill(Shape::blob(&[(0.0, 5.0), (2.6, 3.7), (3.0, 5.2), (2.4, 6.5)]), lo(RED, 0.1));
+                }
+                p.fill(Shape::disc(0.0, 5.1, 0.8, 0.8), RED);
+            }
+            Easter => {
+                for x in [-1.2, 1.2] {
+                    let p = &mut p.turn((x, 0.0), x * 0.12);
+                    p.fill(Shape::disc(x, -2.6, 0.95, 3.0), PAPER);
+                    p.fill(Shape::disc(x, -2.4, 0.45, 2.2), 0xFFD0A09A);
+                }
+            }
+            KingsDay => {
+                let crown =
+                    [(-2.4, 0.2), (-2.8, -3.0), (-1.3, -1.6), (0.0, -3.6), (1.3, -1.6), (2.8, -3.0), (2.4, 0.2)];
+                p.fill(Shape::poly(&crown), Paint::Down(-3.6, hi(GOLD, 0.25), 0.2, lo(GOLD, 0.1)));
+                p.fill(Shape::rect(-2.4, -0.7, 4.8, 0.9), ORANGE);
+            }
+            Halloween => {
+                let felt = 0xFF5C5270;
+                p.fill(
+                    Shape::poly(&[(-2.1, 0.0), (-0.3, -4.2), (1.5, -5.8), (0.9, -4.0), (2.1, 0.0)]),
+                    Paint::Across(-2.0, hi(felt, 0.12), 2.0, felt),
+                );
+                p.fill(Shape::poly(&[(-2.0, -0.2), (-1.7, -1.1), (1.8, -1.1), (2.0, -0.2)]), ORANGE);
+                p.fill(Shape::disc(0.0, 0.0, 4.2, 0.8), hi(felt, 0.06));
+            }
             // A mitre.
-            Sinterklaas => &["..r..", ".ryr.", "ryyyr", "rryrr", "yyyyy"],
-            Christmas => &["..w..", "..r..", ".rrr.", "wwwww"],
-            Spring | Autumn => return None,
-        })
+            Sinterklaas => {
+                p.fill(
+                    Shape::poly(&[(-2.2, 0.2), (-2.6, -2.8), (0.0, -6.0), (2.6, -2.8), (2.2, 0.2)]),
+                    Paint::Across(-2.4, hi(RED, 0.1), 2.4, lo(RED, 0.2)),
+                );
+                p.fill(
+                    Shape::line(&[(0.0, -4.8), (0.0, -0.4)], 0.7).and(Shape::line(&[(-1.4, -2.8), (1.4, -2.8)], 0.7)),
+                    GOLD,
+                );
+                p.fill(Shape::rect(-2.2, -0.5, 4.4, 0.8), GOLD);
+            }
+            Christmas => {
+                let cap = [(-2.3, 0.0), (-1.6, -2.8), (0.6, -4.2), (3.4, -2.6), (2.6, -2.0), (2.3, 0.0)];
+                p.fill(Shape::poly(&cap), Paint::Across(-2.3, hi(RED, 0.1), 3.0, lo(RED, 0.22)));
+                p.fill(Shape::disc(3.4, -2.0, 0.9, 0.9), PAPER);
+                p.fill(Shape::round(-2.9, -0.8, 5.8, 1.3, 0.6), PAPER);
+            }
+            Spring | Autumn => {}
+        }
     }
 }
 

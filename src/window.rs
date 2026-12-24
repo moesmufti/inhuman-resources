@@ -1,10 +1,10 @@
-//! The macOS window. The office is painted in art pixels; the window server scales it up,
-//! so the program itself touches very few pixels.
+//! The macOS window. On a large display the picture has fewer pixels than the screen, and the window
+//! server scales it up.
 
 use std::cell::RefCell;
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSColor, NSCursor,
@@ -12,21 +12,18 @@ use objc2_app_kit::{
     NSWindowDelegate, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
     NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
 };
-use objc2_core_foundation::{CFData, CFRetained};
-use objc2_core_graphics::{
-    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
-};
 use objc2_foundation::{
     NSActivityOptions, NSContainsRect, NSDistributedNotificationCenter, NSNotification, NSObjectProtocol, NSPoint,
     NSPointInRect, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
     NSUserDefaults,
 };
-use objc2_quartz_core::{CALayer, CATransaction, kCAFilterNearest};
+use objc2_quartz_core::{CALayer, CATransaction, kCAFilterLinear};
 
 use crate::draw::Canvas;
 use crate::feed::Snapshot;
 use crate::lock;
 use crate::office::{CALM, Office, STEPS_PER_SECOND};
+use crate::pages::Pages;
 use crate::room::WALL;
 use crate::unix_now;
 
@@ -42,8 +39,11 @@ pub struct Stage {
     seen: Seen,
     /// The timer, and the steps of the office for each picture.
     timer: Option<(Retained<NSTimer>, u64)>,
-    /// What the window shows now.
-    shown: Vec<u32>,
+    /// Show the picture also when it is the same one.
+    again: bool,
+    /// The place and the scale of the window when it got the last picture.
+    placed: (NSSize, f64),
+    pages: Pages,
     layer: Retained<CALayer>,
     /// Set as long as the Mac is locked.
     locked: Option<Locked>,
@@ -288,10 +288,10 @@ impl OfficeView {
         });
     }
 
-    /// Show the picture also when it is the same one: its place or its colours changed.
+    /// Show the picture again: its place or its colours changed.
     fn show_again(&self) {
         if let Ok(mut stage) = self.ivars().try_borrow_mut() {
-            stage.shown.clear();
+            stage.again = true;
         }
         self.frame(0);
     }
@@ -319,8 +319,9 @@ impl OfficeView {
                 NSCursor::arrowCursor().set();
             }
             *hand = link;
-            office.paint(canvas, unix_now());
-            self.show(&mut stage, &window, (size, scale));
+            if office.paint(canvas, unix_now()) || stage.again || stage.placed != (size, scale) {
+                self.show(&mut stage, (size, scale));
+            }
         }
         self.set_pace();
     }
@@ -338,54 +339,25 @@ impl OfficeView {
         stage.office.mouse = inside.then(|| self.pixel(window, at));
     }
 
-    /// The pixel of the picture at a point of the window.
+    /// The pixel of the screen at a point of the window.
     fn pixel(&self, window: &NSWindow, at: NSPoint) -> (i32, i32) {
         let (at, scale) = (self.convertPoint_fromView(at, None), window.backingScaleFactor());
         ((at.x * scale) as i32, ((self.bounds().size.height - at.y) * scale) as i32)
     }
 
-    /// Give the picture to the window server, when it is not the one that the window shows.
-    fn show(&self, stage: &mut Stage, window: &NSWindow, (size, scale): (NSSize, f64)) {
-        let Stage { office, canvas, shown, layer, .. } = stage;
-        if canvas.px == *shown {
-            return;
-        }
-        shown.clone_from(&canvas.px);
-        // In the colours of the screen itself, macOS does not have to convert each picture.
-        let screen = window.colorSpace().and_then(|c| c.CGColorSpace());
-        let colours = screen.map(Into::into).or_else(CGColorSpace::new_device_rgb);
-        let Some(image) = image_of(canvas, colours.as_deref()) else { return };
-        let zoom = office.plan().zoom as f64 / scale;
-        let (w, h) = (canvas.w as f64 * zoom, canvas.h as f64 * zoom);
+    /// Give the picture to the window server.
+    fn show(&self, stage: &mut Stage, (size, scale): (NSSize, f64)) {
+        let Stage { office, canvas, pages, layer, .. } = stage;
+        let Some(page) = pages.write(canvas) else { return };
+        let zoom = (office.plan().zoom / canvas.fine) as f64 / scale;
+        let (w, h) = canvas.size();
+        let (w, h) = (w as f64 * zoom, h as f64 * zoom);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         layer.setFrame(NSRect::new(NSPoint::new(0.0, size.height - h), NSSize::new(w, h)));
-        let image: &AnyObject = image.as_ref();
-        unsafe { layer.setContents(Some(image)) };
+        unsafe { layer.setContents(Some(page)) };
         CATransaction::commit();
-    }
-}
-
-fn image_of(c: &Canvas, colours: Option<&CGColorSpace>) -> Option<CFRetained<CGImage>> {
-    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(c.px.as_ptr().cast(), c.px.len() * 4) };
-    let (w, h) = (c.w as usize, c.h as usize);
-    let data = CFData::from_bytes(bytes);
-    let source = CGDataProvider::with_cf_data(Some(&data))?;
-    let layout = CGBitmapInfo(CGImageAlphaInfo::NoneSkipFirst.0 | CGImageByteOrderInfo::Order32Little.0);
-    unsafe {
-        CGImage::new(
-            w,
-            h,
-            8,
-            32,
-            w * 4,
-            colours,
-            layout,
-            Some(&source),
-            std::ptr::null(),
-            false,
-            CGColorRenderingIntent::RenderingIntentDefault,
-        )
+        (stage.again, stage.placed) = (false, (size, scale));
     }
 }
 
@@ -446,7 +418,7 @@ pub fn run(news: News, seen: Seen) {
     window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
 
     let layer = CALayer::new();
-    layer.setMagnificationFilter(unsafe { kCAFilterNearest });
+    layer.setMagnificationFilter(unsafe { kCAFilterLinear });
     layer.setOpaque(true);
     let view = OfficeView::new(
         mtm,
@@ -457,7 +429,9 @@ pub fn run(news: News, seen: Seen) {
             news,
             seen,
             timer: None,
-            shown: vec![],
+            again: true,
+            placed: (NSSize::ZERO, 0.0),
+            pages: Pages::default(),
             layer: layer.clone(),
             locked: None,
             hand: false,
