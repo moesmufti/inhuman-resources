@@ -526,6 +526,10 @@ fn live(status: &str) -> bool {
     matches!(status, "preparing" | "starting" | "running" | "waiting")
 }
 
+fn ended(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled" | "interrupted" | "rolled_back")
+}
+
 // A provider can go quiet between checks. Stop showing the old reading after two hours or
 // at its reset, whichever comes first. A missing window says nothing about the amount left.
 const LIMITS: &str =
@@ -665,14 +669,17 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
         })?;
         accounts.extend(found.collect::<Result<Vec<_>>>()?);
         let rows = threads.query_map([text], |r| {
+            let (status, intern) = (r.get::<_, Option<String>>(3)?.unwrap_or_default(), r.get(4)?);
+            // As on this Mac: the question of an intern that is done needs no answer.
+            let asked = r.get::<_, Option<i64>>(6)?.filter(|_| !(intern && ended(&status)));
             Ok(Row {
                 id: r.get(0)?,
                 title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 account: account(r.get::<_, Option<String>>(2)?.unwrap_or_default()),
-                status: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                intern: r.get(4)?,
+                status,
+                intern,
                 parent: r.get(5)?,
-                asked: r.get(6)?,
+                asked,
                 settled: r.get(7)?,
                 ended: r.get(8)?,
                 unread: r.get(9)?,
@@ -1081,6 +1088,11 @@ mod tests {
                 "completed",
                 &format!(r#"{},"snoozedUntil":"2999-01-01T00:00:00.000Z","snoozedAt":"3000""#, ended(2999)),
             ),
+            // The question of an intern can stay open after its run. Then nobody waits for the answer.
+            thread("x settled", "completed", &format!(r#"{},"settledAt":"x""#, ended(2999))),
+            intern("y", "x settled", 1, r#","activityRunStatus":"completed","pendingRuntimeRequest":{"id":"r"}"#),
+            thread("z asks", "completed", &format!(r#"{},"settledAt":"x""#, ended(2999))),
+            intern("zz", "z asks", 1, r#","activityRunStatus":"waiting","pendingRuntimeRequest":{"id":"r"}"#),
         ];
         let list = format!(r#"{{"snapshot":{{"threads":[{}]}}}}"#, threads.join(","));
         let (people, accounts, _, asleep) =
@@ -1096,6 +1108,7 @@ mod tests {
             ("n names", works(Act::Meet)),
             ("q flow", works(Act::Meet)),
             ("v queue", works(Act::Think)),
+            ("z asks", State::NeedsYou),
         ];
         assert_eq!(states, expected);
         let interns: Vec<_> = people[4].interns.iter().map(|i| (i.id.as_str(), i.boss.as_deref())).collect();
