@@ -1,11 +1,10 @@
 //! A small charging dock for each account. The marks beside the batteries track time.
 
-use crate::draw::{Canvas, Paint, Rgb, Shape, WHITE, alpha, cut, hi, lo, text_w, tone};
+use crate::draw::{Canvas, Paint, Rgb, Shape, Slate, WHITE, alpha, hi, lo, tone};
 use crate::feed::{Limit, Pace, Period};
+use crate::office::Style;
 
-const STEP: i32 = 11;
-pub const HEIGHT: i32 = 27;
-const BASE: i32 = HEIGHT - 5;
+const BASE: i32 = 22;
 const SOFT: Rgb = 0xFFB9C0D4;
 /// How wide a battery is.
 const CELL: f32 = 6.8;
@@ -16,6 +15,7 @@ pub struct Dock {
     pub y: i32,
     pub first: usize,
     pub count: usize,
+    pub style: Style,
 }
 
 fn height(period: Period) -> i32 {
@@ -51,11 +51,25 @@ fn window(y: i32, period: Period) -> (f32, f32) {
 
 impl Dock {
     pub fn width(&self) -> i32 {
-        self.count as i32 * STEP + 7
+        self.count as i32 * self.step() + if self.style == Style::Studio { 7 } else { 4 }
     }
 
-    fn cells(&self) -> impl Iterator<Item = (usize, i32)> {
-        (0..self.count).map(|i| (self.first + i, self.x + 2 + i as i32 * STEP))
+    pub fn height(&self) -> i32 {
+        Self::high(self.style)
+    }
+
+    pub fn high(style: Style) -> i32 {
+        if style == Style::Studio { 27 } else { 24 }
+    }
+
+    /// From one battery to the next.
+    fn step(&self) -> i32 {
+        if self.style == Style::Studio { 11 } else { 10 }
+    }
+
+    /// Each battery, and its left edge.
+    pub fn cells(&self) -> impl Iterator<Item = (usize, i32)> {
+        (0..self.count).map(|i| (self.first + i, self.x + 2 + i as i32 * self.step()))
     }
 
     /// One battery for each limit, on a plate in the colour of the account: you also know an empty one.
@@ -102,19 +116,20 @@ impl Dock {
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        if !(self.x..self.x + self.width()).contains(&x) || !(self.y..self.y + HEIGHT).contains(&y) {
+        if !(self.x..self.x + self.width()).contains(&x) || !(self.y..self.y + self.height()).contains(&y) {
             return None;
         }
-        Some(((x - self.x - 2).max(0) / STEP).min(self.count as i32 - 1) as usize)
+        Some(((x - self.x - 2).max(0) / self.step()).min(self.count as i32 - 1) as usize)
     }
 
     /// One card per account. The row under the pointer follows the order of the batteries.
-    pub fn card(&self, c: &mut Canvas, limits: &[(Limit, Rgb)], name: &str, selected: usize, unix: i64) {
+    pub fn card<S: Slate>(&self, c: &mut S, limits: &[(Limit, Rgb)], name: &str, selected: usize, unix: i64) {
+        let most = c.units().0;
         let entries = &limits[self.first..self.first + self.count];
         let colour = entries[0].1;
         let has_reset = entries.iter().any(|(l, _)| l.reset.is_some());
         let has_pace = entries.iter().any(|(l, _)| l.pace(unix).is_some());
-        let wide = has_pace && c.w >= 232;
+        let wide = has_pace && most >= 232;
         let w = if wide {
             226
         } else if has_pace {
@@ -124,16 +139,16 @@ impl Dock {
         } else {
             94
         };
-        let w = w.max((text_w(name) + 24).min(c.w - 6));
+        let w = w.max((S::text_w(name) + 24).min(most - 6));
         let h = 30 + self.count as i32 * 12;
-        let x = (self.x + self.width() / 2 - w / 2).clamp(2, c.w - w - 2);
-        let y = if self.y > h + 5 { self.y - h - 4 } else { self.y + HEIGHT + 3 };
+        let x = (self.x + self.width() / 2 - w / 2).clamp(2, most - w - 2);
+        let y = if self.y > h + 5 { self.y - h - 4 } else { self.y + self.height() + 3 };
         c.panel(x, y, w, h);
         c.swatch(x + 6, y + 5, colour);
-        c.text(&cut(name, w - 24, false), x + 16, y + 5, WHITE);
+        c.text(&S::cut(name, w - 24, false), x + 16, y + 5, WHITE);
         let right = x + w - 6;
         let pace = if wide { x + 123 } else { x + 82 };
-        let right_text = |c: &mut Canvas, text: &str, edge, y, colour| c.text(text, edge - text_w(text), y, colour);
+        let right_text = |c: &mut S, text: &str, edge, y, colour| c.text(text, edge - S::text_w(text), y, colour);
         c.text("Limit", x + 6, y + 17, SOFT);
         right_text(c, "Left", x + 72, y + 17, SOFT);
         if wide {
@@ -148,7 +163,7 @@ impl Dock {
         for (i, (limit, _)) in entries.iter().enumerate() {
             let row = y + 29 + i as i32 * 12;
             if i == selected {
-                c.fill(&Shape::round(x as f32 + 2.5, row as f32 - 1.8, w as f32 - 5.0, 11.0, 1.6), 0xFF36434F);
+                c.row(x, row, w, colour);
             }
             let label = match limit.period {
                 Period::Session => "5 hours",
@@ -186,7 +201,7 @@ mod tests {
 
     #[test]
     fn the_mark_moves_with_time_and_disappears_at_reset() {
-        let dock = Dock { x: 0, y: 0, first: 0, count: 1 };
+        let dock = Dock { x: 0, y: 0, first: 0, count: 1, style: Style::Studio };
         let limit = Limit {
             account: "test".into(),
             period: Period::Weekly,
@@ -196,7 +211,7 @@ mod tests {
         };
         let limits = [(limit, WHITE)];
         let marks = |now| {
-            let mut c = Canvas::new(dock.width(), HEIGHT);
+            let mut c = Canvas::new(dock.width(), dock.height());
             dock.marks(&mut c, &limits, now);
             c.px.chunks_exact(c.w as usize).position(|row| row.iter().any(|&p| p != INK))
         };
@@ -207,7 +222,7 @@ mod tests {
 
     #[test]
     fn all_periods_fit_the_dock_and_the_smallest_office() {
-        let dock = Dock { x: 30, y: 115, first: 0, count: 4 };
+        let dock = Dock { x: 30, y: 115, first: 0, count: 4, style: Style::Studio };
         let limits = [Period::Session, Period::Weekly, Period::Fable, Period::Monthly].map(|period| {
             (Limit { account: "test".into(), period, used: 0.0, reset: Some(604800), minutes: Some(10080) }, WHITE)
         });

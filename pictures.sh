@@ -16,8 +16,8 @@ shot() {
   shift
   "$bin" --demo --shot "$tmp/$name.png" --size 1600x900 --after 9 "$@"
 }
-# The full picture at half the size, and a part of it at the full size (width:height:left:top).
-half() { ffmpeg -loglevel error -y -i "$tmp/$1.png" -vf "scale=iw/2:ih/2:flags=neighbor" "$out/$1.png"; }
+# The full picture at half the size (with the name of a way to scale it), and a part of it at the full size (width:height:left:top).
+half() { ffmpeg -loglevel error -y -i "$tmp/$1.png" -vf "scale=iw/2:ih/2:flags=${2:-area}" "$out/$1.png"; }
 part() { ffmpeg -loglevel error -y -i "$tmp/$2.png" -vf "crop=$3" "$out/$1.png"; }
 
 # The film: 12 seconds of a day in June.
@@ -27,7 +27,7 @@ while [ $i -lt 96 ]; do
   i=$((i + 1))
 done | xargs -P 6 -L 1 sh -c '"$0" --demo --shot "$1/film$2.png" --size 1600x900 --after "$3" --date 2026-06-10 --clock 14:30' "$bin" "$tmp"
 ffmpeg -loglevel error -y -framerate 8 -i "$tmp/film%03d.png" -loop 0 -vf \
-  "scale=800:450:flags=neighbor,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
+  "scale=800:450:flags=area,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
   "$out/office.gif"
 
 # The day.
@@ -49,25 +49,29 @@ for name in day dusk night spring easter kingsday halloween winter christmas new
   half $name
 done
 
+# The other style: one pixel of its art is a square, so it stays sharp.
+shot pixel --style pixel --date 2026-06-10 --clock 14:30
+half pixel neighbor
+
 # Who is who.
-shot card --date 2026-06-10 --clock 14:30 --mouse 726x220
-part card card 680:305:430:5
-shot batteries --date 2026-06-10 --clock 14:30 --mouse 1390x835
-part batteries batteries 700:308:900:580
-shot board --date 2026-06-10 --clock 14:30 --mouse 1240x830
-part board board 500:310:1060:575
-part needs-you day 235:210:100:100
-part interns day 310:275:555:30
-part crowd day 500:250:1100:325
-part done day 162:142:94:590
-part failed day 136:150:322:577
-part nap day 152:144:448:585
-part break day 180:164:654:560
-part cat day 142:81:114:515
+shot card --date 2026-06-10 --clock 14:30 --mouse 1144x545
+part card card 740:345:845:355
+shot batteries --date 2026-06-10 --clock 14:30 --mouse 1312x825
+part batteries batteries 800:365:800:520
+shot board --date 2026-06-10 --clock 14:30 --mouse 1110x785
+part board board 480:365:860:525
+part needs-you day 260:290:120:145
+part interns day 470:370:500:30
+part crowd day 590:270:1005:418
+part done day 200:155:110:735
+part failed day 130:205:385:675
+part nap day 185:180:530:690
+part break day 200:200:735:682
+part cat day 130:100:165:600
 # After a while: somebody waits too long, and a routine starts.
 shot later --date 2026-06-10 --clock 14:30 --after 40
-part waits later 235:210:100:100
-part cuckoo later 100:120:796:20
-part homes night 146:100:143:26
+part waits later 260:240:110:120
+part cuckoo later 100:125:796:24
+part homes night 130:85:1470:132
 rm -r "$tmp"
 ls -l "$out"

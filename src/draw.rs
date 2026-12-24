@@ -599,8 +599,116 @@ impl Canvas {
         self.px[(at(y) * self.size().0 + at(x)) as usize]
     }
 
+    /// Show a picture that somebody else painted, with this size. Says if it is another one.
+    pub fn show(&mut self, size: (i32, i32, f32), px: &[u32]) -> bool {
+        let same = (self.w, self.h, self.fine) == size && self.whole;
+        (self.w, self.h, self.fine) = size;
+        let (wide, high) = self.size();
+        // The next call of `again` must paint all of it.
+        (self.whole, self.list, self.light) = (true, List::default(), None);
+        self.px.resize((wide * high) as usize, INK);
+        let across = |from: i32, to: i32, fine: f32| (((to as f32 + 0.5) / fine) as i32).min(from - 1) as usize;
+        let mut part = if same { [wide, high, 0, 0] } else { [0, 0, wide, high] };
+        for (y, row) in self.px.chunks_exact_mut(wide as usize).enumerate() {
+            let from = across(size.1, y as i32, size.2) * size.0 as usize;
+            if size.2 == 1.0 && *row == px[from..from + size.0 as usize] {
+                continue;
+            }
+            for (x, to) in row.iter_mut().enumerate() {
+                let new = px[from + across(size.0, x as i32, size.2)];
+                if *to != new {
+                    let (x, y) = (x as i32, y as i32);
+                    part = [part[0].min(x), part[1].min(y), part[2].max(x + 1), part[3].max(y + 1)];
+                    *to = new;
+                }
+            }
+        }
+        let changed = part[0] < part[2];
+        if changed {
+            self.news = vec![part];
+        }
+        changed
+    }
+}
+
+/// What a card is painted on. Each style has its own letters and its own panel.
+pub trait Slate {
+    /// Between the edge of a card and its text.
+    const PAD: i32;
+    /// For who needs you, and for what is wrong.
+    const CALL: Rgb;
+    const RED: Rgb;
+
+    /// How wide and how high it is.
+    fn units(&self) -> (i32, i32);
+
+    /// How wide this text is, in whole units.
+    fn text_w(s: &str) -> i32;
+
     /// A line of text with its left top on (x, y): nine units with the tail of a g.
-    pub fn text(&mut self, s: &str, x: i32, y: i32, c: Rgb) {
+    fn text(&mut self, s: &str, x: i32, y: i32, c: Rgb);
+
+    /// The card of something under the mouse.
+    fn panel(&mut self, x: i32, y: i32, w: i32, h: i32);
+
+    /// The colour of an account next to its name, in the line of text at `y`.
+    fn swatch(&mut self, x: i32, y: i32, c: Rgb);
+
+    /// Behind the line of text at `y`, in a card that is `w` wide: the mouse is on this one.
+    fn row(&mut self, x: i32, y: i32, w: i32, c: Rgb);
+
+    /// Break text into at most `lines` lines of `width` units; the last one ends in ".." when cut.
+    fn wrap(s: &str, width: i32, lines: usize) -> Vec<String> {
+        let text: String = plain(s).map(char::from).collect();
+        let mut out: Vec<String> = vec![String::new()];
+        let mut words = text.split_whitespace().peekable();
+        while let Some(word) = words.next() {
+            let count = out.len();
+            let line = out.last_mut().expect("one line");
+            let joined = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if Self::text_w(&joined) <= width {
+                *line = joined;
+            } else if count < lines && !line.is_empty() && Self::text_w(word) <= width {
+                out.push(word.to_string());
+            } else {
+                *line = Self::cut(&joined, width, true);
+                if count == lines || words.peek().is_none() {
+                    break;
+                }
+                out.push(String::new());
+            }
+        }
+        out.retain(|l| !l.is_empty());
+        out
+    }
+
+    /// As much of the text as fits, with ".." after it when it does not fit or when `always`.
+    fn cut(s: &str, width: i32, always: bool) -> String {
+        if !always && Self::text_w(s) <= width {
+            return s.to_string();
+        }
+        let mut t: String = plain(s).map(char::from).collect();
+        while !t.is_empty() && Self::text_w(&format!("{t}..")) > width {
+            t.pop();
+        }
+        format!("{}..", t.trim_end())
+    }
+}
+
+impl Slate for Canvas {
+    const PAD: i32 = 6;
+    const CALL: Rgb = 0xFFFFC45A;
+    const RED: Rgb = 0xFFF09A88;
+
+    fn units(&self) -> (i32, i32) {
+        (self.w, self.h)
+    }
+
+    fn text_w(s: &str) -> i32 {
+        plain(s).map(|c| glyph(c, |_, wide| wide)).sum::<f32>().ceil() as i32
+    }
+
+    fn text(&mut self, s: &str, x: i32, y: i32, c: Rgb) {
         let mut x = x as f32;
         for ch in plain(s) {
             x += glyph(ch, |shape, wide| {
@@ -610,8 +718,7 @@ impl Canvas {
         }
     }
 
-    /// The card of something under the mouse.
-    pub fn panel(&mut self, x: i32, y: i32, w: i32, h: i32) {
+    fn panel(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
         self.haze((x + 2.0, y + 2.5, w - 4.0, h - 2.0), 3.0, 3.4, 0x90060A14);
         self.fill(&Shape::round(x, y, w, h, 3.0), 0xFF46525F);
@@ -621,9 +728,12 @@ impl Canvas {
         );
     }
 
-    /// The colour of an account next to its name, in the line of text at `y`.
-    pub fn swatch(&mut self, x: i32, y: i32, c: Rgb) {
+    fn swatch(&mut self, x: i32, y: i32, c: Rgb) {
         self.fill(&Shape::disc(x as f32 + 3.0, y as f32 + 3.9, 2.8, 2.8), tone(c));
+    }
+
+    fn row(&mut self, x: i32, y: i32, w: i32, _: Rgb) {
+        self.fill(&Shape::round(x as f32 + 2.5, y as f32 - 1.8, w as f32 - 5.0, 11.0, 1.6), 0xFF36434F);
     }
 }
 
@@ -1057,7 +1167,7 @@ impl<'a> Pen<'a> {
 }
 
 /// `c` over `under`, with `a` from 0 to 255. Two channels in one go.
-fn blend(under: Rgb, c: Rgb, a: u32) -> Rgb {
+pub fn blend(under: Rgb, c: Rgb, a: u32) -> Rgb {
     let a = a + (a >> 7);
     let of = |mask: u32| (((under & mask) as u64 * (256 - a) as u64 + (c & mask) as u64 * a as u64) >> 8) as u32 & mask;
     0xFF000000 | of(0xFF00FF) | of(0x00FF00)
@@ -1073,13 +1183,8 @@ pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 
 // ── Text ────────────────────────────────────────────────────────
 
-/// How wide this text is, in whole units.
-pub fn text_w(s: &str) -> i32 {
-    plain(s).map(|c| glyph(c, |_, wide| wide)).sum::<f32>().ceil() as i32
-}
-
 /// Text in the letters that the font has: accents go, emoji go.
-fn plain(s: &str) -> impl Iterator<Item = u8> + '_ {
+pub fn plain(s: &str) -> impl Iterator<Item = u8> + '_ {
     let two = |a, b| [Some(a), Some(b)];
     s.chars()
         .flat_map(move |c| {
@@ -1119,43 +1224,6 @@ fn plain(s: &str) -> impl Iterator<Item = u8> + '_ {
         .flatten()
 }
 
-/// Break text into at most `lines` lines of `width` units; the last one ends in ".." when cut.
-pub fn wrap(s: &str, width: i32, lines: usize) -> Vec<String> {
-    let text: String = plain(s).map(char::from).collect();
-    let mut out: Vec<String> = vec![String::new()];
-    let mut words = text.split_whitespace().peekable();
-    while let Some(word) = words.next() {
-        let count = out.len();
-        let line = out.last_mut().expect("one line");
-        let joined = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        if text_w(&joined) <= width {
-            *line = joined;
-        } else if count < lines && !line.is_empty() && text_w(word) <= width {
-            out.push(word.to_string());
-        } else {
-            *line = cut(&joined, width, true);
-            if count == lines || words.peek().is_none() {
-                break;
-            }
-            out.push(String::new());
-        }
-    }
-    out.retain(|l| !l.is_empty());
-    out
-}
-
-/// As much of the text as fits, with ".." after it when it does not fit or when `always`.
-pub fn cut(s: &str, width: i32, always: bool) -> String {
-    if !always && text_w(s) <= width {
-        return s.to_string();
-    }
-    let mut t: String = plain(s).map(char::from).collect();
-    while !t.is_empty() && text_w(&format!("{t}..")) > width {
-        t.pop();
-    }
-    format!("{}..", t.trim_end())
-}
-
 pub fn hash(s: &str) -> u64 {
     // FNV-1a, then a mix so that the high bits differ for similar ids too.
     let h = s.bytes().fold(0xcbf29ce484222325, |h: u64, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
@@ -1170,14 +1238,14 @@ mod tests {
     fn wrapped_text_stays_inside_its_width() {
         let title = "Fix the café menu: één list for all of the prices 🎈 with averyveryverylongwordthatneverfits";
         for width in [40, 94, 200] {
-            let lines = wrap(title, width, 2);
+            let lines = Canvas::wrap(title, width, 2);
             assert!(lines.len() <= 2);
-            assert!(lines.iter().all(|l| text_w(l) <= width), "{lines:?}");
+            assert!(lines.iter().all(|l| Canvas::text_w(l) <= width), "{lines:?}");
         }
-        assert_eq!(wrap("Short title", 94, 2), ["Short title"]);
-        assert!(wrap(title, 94, 2)[1].ends_with(".."));
-        assert!(wrap("", 94, 2).is_empty());
-        assert!(wrap("🎈🎈", 94, 2).is_empty());
-        assert_eq!(wrap("Größe → 3×4…", 94, 2), ["Grosse > 3x4.."]);
+        assert_eq!(Canvas::wrap("Short title", 94, 2), ["Short title"]);
+        assert!(Canvas::wrap(title, 94, 2)[1].ends_with(".."));
+        assert!(Canvas::wrap("", 94, 2).is_empty());
+        assert!(Canvas::wrap("🎈🎈", 94, 2).is_empty());
+        assert_eq!(Canvas::wrap("Größe → 3×4…", 94, 2), ["Grosse > 3x4.."]);
     }
 }

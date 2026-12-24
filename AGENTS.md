@@ -7,7 +7,7 @@
 2. Do not read the text of prompts, commands, files or answers. Titles, states and kinds are enough.
 3. Keep it lean: no new dependency when the standard library, SQLite or macOS can do it.
 4. Before you commit: `cargo test --release`, `cargo clippy --release`, and look at
-   `cargo run --release -- --demo --shot /tmp/office.png --after 9`.
+   `cargo run --release -- --demo --shot /tmp/office.png --after 9`, also with `--style pixel`.
 5. Put no real thread titles in this repo. The pictures in `assets/readme` come from `--demo`:
    `./pictures.sh` makes them again (it needs ffmpeg). Run it when the look of the office changes.
 6. A query must use the indexes of T3 Code: its file is large, and the program reads it each second.
@@ -45,4 +45,9 @@
 13. The cat goes to who waits for you the longest, after 10 minutes. The bright windows in the city are
     the snoozed threads, and the bird of the clock is a routine that starts. Keep these meanings: do not
     use the cat, a bright window or the bird for something else.
-14. Leave threads for this project open. Do not settle them automatically.
+14. There are two styles: `studio` (the first one) and `pixel`. Who is where, and what that means, is one
+    time in `src/office.rs`, for both. `src/office/pixel/` only paints, and so do `src/room.rs`,
+    `src/people.rs`, `src/screen.rs` and `src/props.rs` for the studio. A new meaning needs a picture in
+    both. `assets/people` and `assets/office` are only for the pixel style and are not ours: keep the credits in
+    `README.md` and `LICENSE`. Make the art of the studio in code.
+15. Leave threads for this project open. Do not settle them automatically.

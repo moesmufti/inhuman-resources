@@ -9,9 +9,9 @@
 An unofficial hobby project. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
 A tiny native Mac app for a spare screen. Each thread gets a desk. Its subagents are interns.
-Small teams float on balloons. Large teams sit together. Whoever needs you stands up and waves.
+Small teams float on balloons. Large teams sit together. Whoever needs you stands up and raises a hand.
 
-<img src="assets/readme/office.gif" width="800" alt="The office with made-up agents: one waves for attention, interns work together at small desks, one is done and walks to the lounge">
+<img src="assets/readme/office.gif" width="800" alt="The office with made-up agents: one raises a hand under a warm lamp, interns work together at small desks, one is done and walks to the lounge">
 
 </div>
 
@@ -61,7 +61,7 @@ T3 Code opens that thread: also the shortest way to who needs you.
 <table>
 <tr>
 <td width="190" align="center"><img src="assets/readme/needs-you.png" width="160" alt=""></td>
-<td><b>Needs you.</b> The thread has a question. This person stands in a yellow light and waves until you answer.</td>
+<td><b>Needs you.</b> The thread has a question. This person stands in a warm light with a hand up until you answer.</td>
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/interns.png" width="170" alt=""></td>
@@ -77,7 +77,7 @@ T3 Code opens that thread: also the shortest way to who needs you.
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/break.png" width="120" alt=""></td>
-<td><b>Done, and you read it.</b> Free time: ping-pong, the arcade, the driving simulator or the coffee.</td>
+<td><b>Done, and you read it.</b> Free time: ping-pong, the piano, the television, the fish or the coffee.</td>
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/failed.png" width="95" alt=""></td>
@@ -166,7 +166,7 @@ And it knows the date. You do not have to do anything:
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="assets/readme/spring.png" alt=""><br><b>Spring.</b> Blossom outside, tulips inside. Summer brings a parasol, autumn brings leaves.</td>
+<td width="50%" valign="top"><img src="assets/readme/spring.png" alt=""><br><b>Spring.</b> Blossom outside, tulips inside. Summer brings an olive tree, autumn brings leaves.</td>
 <td width="50%" valign="top"><img src="assets/readme/winter.png" alt=""><br><b>Winter.</b> Snow.</td>
 </tr>
 <tr>
@@ -188,6 +188,14 @@ And it knows the date. You do not have to do anything:
 </table>
 
 The cat has a hat for most of them.
+
+## Two styles
+
+Press `s`, or choose `Change Style` in the menu `Window` (⌘S). The office becomes the same office in
+pixel art, with an arcade and a driving simulator in the place of the piano and the fish. Everybody
+stays where they are, and each picture on this page means the same there. The office keeps your choice.
+
+<img src="assets/readme/pixel.png" width="800" alt="The same office in pixel art">
 
 ## On the lock screen
 
@@ -222,17 +230,18 @@ So you see from the sofa if somebody needs you.
   built it from. It does not fetch.
 - It takes titles, states and kinds of activity. It does not use the text of prompts, commands,
   files or answers.
-- It is light: 30 to 65 MB of memory (about 75 MB for a moment when it reads a large token count), and
-  1 to 2% of one processor core while agents work. It paints a small picture, and macOS scales it up. 12 times per second when somebody walks or a balloon comes or
-  goes, 2 times per second in a calm office (4 with the mouse in the window), and never when
-  nobody can see the window.
+- It is light: about 30 MB of memory in the pixel style and 60 MB in the other one (more in a large
+  window, and for a moment when it reads a large token count), and 1 to 2% of one processor core while
+  agents work. It paints only what changed: 12 times per second when somebody walks or a balloon comes
+  or goes, 2 times per second in a calm office (4 with the mouse in the window), and never when nobody
+  can see the window.
 - The lock screen: macOS has no public call to show a window there. `src/lock.rs` uses private
   calls of the window server. When an update of macOS removes a call, the lock screen stays as it
   is.
 
 ## Good to know
 
-- In the window, `f` is full screen. The usual keys of a Mac work too.
+- In the window, `f` is full screen and `s` is the other style. The usual keys of a Mac work too.
 - A click opens a thread with its `t3code://` link. The program itself changes nothing in T3 Code.
 - A parcel next to the door: there is a newer version. Do `git pull` and `./app.sh`, and open the
   new app. The parcel comes after a `git fetch`. T3 Code can do that by itself: see `Git fetch
@@ -254,7 +263,7 @@ So you see from the sofa if somebody needs you.
 
 ## Change it
 
-The program is small: about 8,000 lines of Rust, and SQLite and macOS do the rest. `AGENTS.md` has
+The program is small: about 14,000 lines of Rust with its tests, and SQLite and macOS do the rest. `AGENTS.md` has
 the rules of the house, for people and for agents.
 
 | File | Content |
@@ -269,7 +278,11 @@ the rules of the house, for people and for agents.
 | `src/board.rs` | The whiteboard and its card |
 | `src/screen.rs` | What the monitors show |
 | `src/props.rs` | Things on the desks, and the cat |
-| `src/draw.rs` | Pixels, font, how people look |
+| `src/people.rs` | How people look, and how they sit and walk |
+| `src/draw.rs` | Shapes, light and the cards |
+| `src/font.rs` | The letters |
+| `src/pages.rs` | The picture in memory that macOS shows |
+| `src/office/pixel/` | The other style: only how it looks |
 | `src/window.rs` | The macOS window |
 | `src/lock.rs` | In front of the lock screen |
 | `src/season.rs` | The seasons and the feasts |
@@ -284,8 +297,10 @@ cargo clippy --release
 ## Credits
 
 The idea comes from [Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents) by Pablo De Lucca
-(MIT). The people, the furniture and the code here are new, except for the classic 5x7 font table: that
-one is only for a picture that is not made on a Mac. See [LICENSE](LICENSE).
+(MIT). The art of the first style is new, and it is made in code. The pixel style uses the furniture,
+the people and the table of skin colours of Pixel Agents, some of it changed. Those people are based on
+[MetroCity](https://jik-a-4.itch.io/metrocity-free-topdown-character-pack) by JIK-A-4 (CC0).
+The rest of the pixel art is made here, and its letters are the classic 5x7 font. See [LICENSE](LICENSE).
 
 This is an unofficial hobby project. It is not a part of T3 Code or Pixel Agents, and it is not
 affiliated with, endorsed by, or maintained by T3 Tools, Inc. or the makers of Pixel Agents.

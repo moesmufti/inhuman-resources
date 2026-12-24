@@ -1,5 +1,5 @@
-//! The letters on the cards: the outlines of the system font of macOS, painted as shapes. Without macOS
-//! (a picture for a test) they are the dots of the classic 5x7 face.
+//! The letters on the cards: the outlines of the system font of macOS, painted as shapes. In the pixel
+//! style, and without macOS (a picture for a test), they are the dots of the classic 5x7 face.
 
 use std::cell::OnceCell;
 
@@ -116,24 +116,28 @@ fn face_of() -> Face {
 
 #[cfg(not(target_os = "macos"))]
 fn face_of() -> Face {
-    FONT.iter()
-        .map(|g| {
-            // The columns of the letter itself, without the empty ones beside it.
-            let first = g.iter().position(|b| *b != 0).unwrap_or(0);
-            let last = g.iter().rposition(|b| *b != 0).unwrap_or(1);
+    (b' '..=b'~')
+        .map(|c| {
             let mut all = Shape::default();
-            for (x, bits) in g[first..=last].iter().enumerate() {
+            for (x, bits) in dots(c).iter().enumerate() {
                 for row in (0..8).filter(|row| bits >> row & 1 == 1) {
                     all = all.and(Shape::rect(x as f32, row as f32, 1.0, 1.0));
                 }
             }
-            (all, (last - first + 2) as f32)
+            (all, (dots(c).len() + 1) as f32)
         })
         .collect()
 }
 
+/// The columns of a letter from ' ' to '~', without the empty ones beside it.
+pub fn dots(c: u8) -> &'static [u8] {
+    let g = &FONT[usize::from(c - b' ')];
+    let first = g.iter().position(|b| *b != 0).unwrap_or(0);
+    let last = g.iter().rposition(|b| *b != 0).unwrap_or(1);
+    &g[first..=last]
+}
+
 /// One byte per column, lowest bit on top. Letters such as g and p go one row lower.
-#[cfg(not(target_os = "macos"))]
 #[rustfmt::skip]
 const FONT: [[u8; 5]; 95] = [
     [0x00, 0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x5F, 0x00, 0x00], [0x00, 0x07, 0x00, 0x07, 0x00],

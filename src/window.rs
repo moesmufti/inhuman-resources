@@ -4,27 +4,26 @@
 use std::cell::RefCell;
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSColor, NSCursor,
-    NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowDelegate, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
-    NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
+    NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSScreen, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWorkspace, NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
 };
 use objc2_foundation::{
     NSActivityOptions, NSContainsRect, NSDistributedNotificationCenter, NSNotification, NSObjectProtocol, NSPoint,
     NSPointInRect, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
     NSUserDefaults,
 };
-use objc2_quartz_core::{CALayer, CATransaction, kCAFilterLinear};
+use objc2_quartz_core::{CALayer, CATransaction, kCAFilterLinear, kCAFilterNearest};
 
 use crate::draw::Canvas;
 use crate::feed::Snapshot;
 use crate::lock;
-use crate::office::{CALM, Office, STEPS_PER_SECOND};
+use crate::office::{CALM, Office, STEPS_PER_SECOND, Style};
 use crate::pages::Pages;
-use crate::room::WALL;
 use crate::unix_now;
 
 /// Gives the newest state, when there is one.
@@ -154,6 +153,18 @@ define_class!(
             if let Some(w) = self.window().filter(|_| key == "f") {
                 w.toggleFullScreen(None);
             }
+            if key == "s" {
+                self.other_style();
+            }
+        }
+
+        #[unsafe(method(changeStyle:))]
+        fn change_style(&self, _: Option<&AnyObject>) {
+            let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
+            // Not again while somebody holds the keys. Only an event of a key can answer that.
+            if !event.is_some_and(|e| e.r#type() == NSEventType::KeyDown && e.isARepeat()) {
+                self.other_style();
+            }
         }
     }
 
@@ -188,6 +199,29 @@ impl OfficeView {
     fn new(mtm: MainThreadMarker, frame: NSRect, stage: Stage) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(RefCell::new(stage));
         unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    /// The other style, also the next time. Not on the lock screen: that has no keys.
+    fn other_style(&self) {
+        if self.ivars().borrow().locked.is_none() {
+            let style = self.ivars().borrow().office.plan().style.other();
+            NSUserDefaults::standardUserDefaults().setBool_forKey(style == Style::Pixel, &NSString::from_str(PIXELS));
+            self.set_style(style);
+        }
+    }
+
+    fn set_style(&self, style: Style) {
+        {
+            let mut stage = self.ivars().borrow_mut();
+            stage.office.set_style(style);
+            let filter = if style == Style::Pixel { unsafe { kCAFilterNearest } } else { unsafe { kCAFilterLinear } };
+            stage.layer.setMagnificationFilter(filter);
+        }
+        if let Some(window) = self.window() {
+            let [r, g, b] = [16, 8, 0].map(|s| (style.wall() >> s & 255) as f64 / 255.0);
+            window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)));
+        }
+        self.show_again();
     }
 
     /// The Mac is locked: go to a window in front of the lock screen, on the same display.
@@ -361,8 +395,11 @@ impl OfficeView {
     }
 }
 
+/// macOS keeps this with the place of the window: the office has the pixel style.
+const PIXELS: &str = "pixels";
+
 /// Open the window and stay in it until it closes.
-pub fn run(news: News, seen: Seen) {
+pub fn run(news: News, seen: Seen, style: Option<Style>) {
     let mtm = MainThreadMarker::new().expect("the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
@@ -374,6 +411,7 @@ pub fn run(news: News, seen: Seen) {
             "Window",
             &[
                 ("Minimize", sel!(performMiniaturize:), "m", command),
+                ("Change Style", sel!(changeStyle:), "s", command),
                 ("Full Screen", sel!(toggleFullScreen:), "f", command | NSEventModifierFlags::Control),
                 ("Close", sel!(performClose:), "w", command),
             ],
@@ -393,7 +431,7 @@ pub fn run(news: News, seen: Seen) {
     app.setMainMenu(Some(&bar));
 
     let frame = NSRect::new(NSPoint::new(120.0, 120.0), NSSize::new(1280.0, 760.0));
-    let style = NSWindowStyleMask::Titled
+    let mask = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
         | NSWindowStyleMask::Resizable
@@ -402,7 +440,7 @@ pub fn run(news: News, seen: Seen) {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
             frame,
-            style,
+            mask,
             NSBackingStoreType::Buffered,
             false,
         )
@@ -412,19 +450,21 @@ pub fn run(news: News, seen: Seen) {
     // The wall goes up to the top. The buttons of the window are above the door.
     window.setTitlebarAppearsTransparent(true);
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-    let [r, g, b] = [16, 8, 0].map(|s| (WALL >> s & 255) as f64 / 255.0);
-    window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)));
     window.setContentMinSize(NSSize::new(320.0, 240.0));
     window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
 
+    // Before the first picture: that one takes the longest.
+    let pixels = NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(PIXELS));
+    let style = style.unwrap_or(if pixels { Style::Pixel } else { Style::Studio });
+    let mut office = Office::new();
+    office.set_style(style);
     let layer = CALayer::new();
-    layer.setMagnificationFilter(unsafe { kCAFilterLinear });
     layer.setOpaque(true);
     let view = OfficeView::new(
         mtm,
         frame,
         Stage {
-            office: Office::new(),
+            office,
             canvas: Canvas::new(1, 1),
             news,
             seen,
@@ -462,7 +502,7 @@ pub fn run(news: News, seen: Seen) {
         displays.addObserver_selector_name_object(&view, sel!(displayWakes:), Some(wake), None);
     }
 
-    view.frame(0);
+    view.set_style(style);
     app.run();
 }
 

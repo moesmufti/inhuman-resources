@@ -16,7 +16,7 @@ use crate::{battery, board, props, screen};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sun {
     height: i32,
-    past_noon: bool,
+    pub past_noon: bool,
 }
 
 impl Sun {
@@ -36,7 +36,7 @@ impl Sun {
     }
 
     /// The red of the morning and of the evening.
-    fn red(self) -> f32 {
+    pub fn red(self) -> f32 {
         (1.0 - (self.height as f32 - 1.0).abs() / 8.0).max(0.0)
     }
 }
@@ -137,16 +137,16 @@ pub fn paint(
         match light {
             Some(true) => {
                 // Less by day, or all in it has the same yellow.
-                lamps.push(lamp((x, y - 14.0), (66.0, 48.0), AMBER, 1.10 - 0.44 * day));
-                lamps.push(lamp((x, y - 16.0), (108.0, 76.0), AMBER, 0.28 - 0.06 * day));
+                lamps.push(lamp((x, y - 14.0), (54.0, 39.0), AMBER, 0.74 - 0.36 * day));
+                lamps.push(lamp((x, y - 16.0), (84.0, 58.0), AMBER, 0.12 - 0.03 * day));
                 // By day too: it takes the other colours away from the sun.
-                let mut only = lamp((x, y - 14.0), (74.0, 54.0), AMBER, 0.0);
-                only.c = [0.06, -0.22, -0.52].map(|c| c * day);
+                let mut only = lamp((x, y - 14.0), (60.0, 43.0), AMBER, 0.0);
+                only.c = [0.03, -0.11, -0.27].map(|c| c * day);
                 lamps.push(only);
             }
             Some(false) => {
                 let wide = if view == 2 { 74.0 } else { 54.0 };
-                lamps.push(lamp((x, y - 15.0), (wide, 38.0), WARM, 0.20 + 0.62 * dusk));
+                lamps.push(lamp((x, y - 15.0), (wide, 38.0), WARM, 0.18 + 0.46 * dusk));
             }
             None => {}
         }
@@ -157,13 +157,13 @@ pub fn paint(
             (t.x as f32 + 40.0 + wide / 2.0, t.y as f32 - 26.0),
             (wide * 0.72, 50.0),
             WARM,
-            0.16 + 0.66 * dusk,
+            0.15 + 0.49 * dusk,
         ));
     }
     let things: Vec<_> = things(p, (season, drinks), plays).collect();
     for (extra, x, y, on) in things.iter().filter(|e| e.3) {
         if let (true, Some((colour, much))) = (*on, extra.glow()) {
-            lamps.push(lamp((*x as f32, *y as f32 - 14.0), (52.0, 38.0), colour, much * (0.42 + 0.58 * dusk)));
+            lamps.push(lamp((*x as f32, *y as f32 - 14.0), (52.0, 38.0), colour, much * (0.36 + 0.38 * dusk)));
         }
     }
     // The lamps to read by.
@@ -179,7 +179,7 @@ pub fn paint(
         })
         .collect();
     for (x, y, _) in reading.iter().filter(|r| r.2) {
-        lamps.push(lamp((x + 14.0, y - 8.0), (52.0, 34.0), WARM, 0.30 + 0.58 * dusk));
+        lamps.push(lamp((x + 14.0, y - 8.0), (52.0, 34.0), WARM, 0.24 + 0.40 * dusk));
     }
     if let Some((x, y)) = p.board {
         lamps.push(lamp((x as f32 + 50.0, y as f32 + 12.0), (110.0, 40.0), 0xFFD9CDBE, 0.50 * dusk));
@@ -289,7 +289,7 @@ pub fn paint(
     }
     for (extra, x, y, on) in &things {
         if let (true, Some((colour, much))) = (*on, extra.glow()) {
-            c.shine((*x as f32, *y as f32 - 26.0), (40.0, 34.0), colour, much * (0.05 + 0.16 * dusk));
+            c.shine((*x as f32, *y as f32 - 26.0), (40.0, 34.0), colour, much * (0.02 + 0.07 * dusk));
         }
     }
     // The pale light of the windows hangs in the room.
@@ -913,7 +913,7 @@ pub fn light_up(
     show: impl Fn(&mut screen::Glass),
 ) {
     let glow = screen::glow(act);
-    let much = if act.is_none() { 0.55 } else { 0.20 };
+    let much = if act.is_none() { 0.28 } else { 0.11 };
     match view {
         0 => {
             // Its light on who sits behind it.
@@ -1009,8 +1009,8 @@ fn desk_lamp(c: &mut Canvas, x: f32, y: f32, view: i32, light: Option<bool>, dus
     let (metal, steel) = if light == Some(true) { (0xFF5B4630, 0xFF6B5638) } else { (0xFF3B4E49, 0xFF55636A) };
     let colour = if light == Some(true) { AMBER } else { WARM };
     let much = match light {
-        Some(true) => 0.46,
-        Some(false) => 0.10 + 0.26 * dusk,
+        Some(true) => 0.24,
+        Some(false) => 0.06 + 0.13 * dusk,
         None => 0.0,
     };
     let bulb = if light.is_some() { mix(0xFFDCCDB2, 0xFFF6E2C0, dusk) } else { lo(metal, 0.4) };
@@ -1070,8 +1070,8 @@ fn pendant(c: &mut Canvas, x: f32, y: f32, long: bool, light: Option<bool>, dusk
             c.fill(&Shape::rect(x - 0.22, 0.0, 0.44, y - 5.0), cord);
         }
         let strength = match light {
-            Some(true) => 0.46,
-            Some(false) => 0.07 + 0.12 * dusk,
+            Some(true) => 0.22,
+            Some(false) => 0.04 + 0.06 * dusk,
             None => 0.0,
         };
         if strength > 0.0 {
@@ -1219,7 +1219,7 @@ fn lounge(c: &mut Canvas, p: &Plan, used: &[Spot]) {
                 armchair(c, px, y, if half == Half::Left { 1.0 } else { -1.0 }, colour);
             }
             Rest::Tv(_) if !used.contains(&Spot::Sofa(i)) => pouf(c, px, y),
-            Rest::Piano if !used.contains(&Spot::Sofa(i)) => stool(c, px, y),
+            Rest::Solo if !used.contains(&Spot::Sofa(i)) => stool(c, px, y),
             _ => {}
         }
     }
@@ -1239,7 +1239,7 @@ fn reading_lamp(c: &mut Canvas, x: f32, y: f32, on: bool, dusk: f32) {
     if on {
         p.c.lit = false;
         p.fill(Shape::round(4.9, -35.6, 7.4, 1.0, 0.5), mix(0xFFDCCDB2, 0xFFF6E2C0, dusk));
-        p.c.shine((x + 10.0, y - 33.4), (15.0, 13.0), WARM, 0.10 + 0.32 * dusk);
+        p.c.shine((x + 10.0, y - 33.4), (15.0, 13.0), WARM, 0.04 + 0.13 * dusk);
         p.c.lit = true;
     }
 }
@@ -1417,7 +1417,8 @@ fn extras(p: &Plan, (season, drinks): (Season, bool)) -> impl Iterator<Item = (E
     // The drinks have a place in each lounge, but not the place of a feast.
     let (count, at) = (gaps.clone().count(), if p.lounge_cols > 6 { 3 } else { 1 });
     if drinks && (2..=at).contains(&count) {
-        all[count - 1] = (Drinks, -7);
+        // On the left of the piano, or on the right of it.
+        all[count - 1] = (Drinks, if count == 2 { -7 } else { 5 });
     }
     gaps.enumerate().map(move |(n, i)| {
         let ((x, y), (what, near)) = (p.lounge(i), all.get(n).copied().unwrap_or(([Plant, Snake][n % 2], 0)));
@@ -1433,7 +1434,7 @@ fn games(p: &Plan, used: &[Spot]) -> impl Iterator<Item = (Extra, i32, i32, bool
             Rest::Fish => Some((Extra::Tank, x + 8, y - 2, true)),
             Rest::Coffee => Some((Extra::Coffee, x + 8, y - 2, on(i))),
             Rest::Pong(Half::Left) => Some((Extra::Pong, x + p.sofa_w / 2, y - 2, true)),
-            Rest::Piano => Some((Extra::Piano, x, y - 8, on(i))),
+            Rest::Solo => Some((Extra::Piano, x, y - 8, on(i))),
             Rest::Tv(Half::Left) => Some((Extra::Tv, x + p.sofa_w / 2, y - 9, on(i) || on(i + 1))),
             _ => None,
         }

@@ -26,7 +26,7 @@ use std::ffi::{c_char, c_int, c_long};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use office::STEPS_PER_SECOND;
+use office::{STEPS_PER_SECOND, Style};
 
 const HELP: &str = "\
 Inhuman Resources: an office of all the agents that work in T3 Code.
@@ -39,9 +39,10 @@ Inhuman Resources: an office of all the agents that work in T3 Code.
   --clock 18:30                the time of day in that picture
   --date 2027-03-28            the date in that picture
   --mouse 800x300              the place of the mouse in that picture
+  --style studio|pixel         the style to start with
 
-In the window: f = full screen. Put the mouse on somebody to see the title, and click to open the
-thread in T3 Code.";
+In the window: f = full screen, s = the other style. Put the mouse on somebody to see the title, and
+click to open the thread in T3 Code.";
 
 pub fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -71,7 +72,7 @@ fn t3_home() -> PathBuf {
 
 fn main() {
     let (mut demo, mut shot, mut size, mut mouse) = (false, None, (1600, 900), None);
-    let (mut after, mut now) = (3.0, unix_now());
+    let (mut after, mut now, mut style) = (3.0, unix_now(), None);
     let pair = |s: String| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -93,6 +94,14 @@ fn main() {
                 mouse = pair(value());
                 mouse.is_some()
             }
+            "--style" => {
+                style = match value().as_str() {
+                    "studio" => Some(Style::Studio),
+                    "pixel" => Some(Style::Pixel),
+                    _ => None,
+                };
+                style.is_some()
+            }
             "--after" => value().parse().map(|s| after = s).is_ok(),
             "--clock" => value()
                 .split_once(':')
@@ -108,7 +117,7 @@ fn main() {
         }
     }
     match shot {
-        Some(file) => picture(&file, demo, size, mouse, after, now),
+        Some(file) => picture(&file, demo, style.unwrap_or_default(), size, mouse, after, now),
         #[cfg(not(target_os = "macos"))]
         None => {
             eprintln!("The window needs macOS. Use --shot FILE.png to save a picture.");
@@ -118,7 +127,7 @@ fn main() {
         None if demo => {
             let start = std::time::Instant::now();
             let news = move || Some(demo::at(start.elapsed().as_secs_f32(), unix_now()));
-            window::run(Box::new(news), Box::new(|_| {}));
+            window::run(Box::new(news), Box::new(|_| {}), style);
         }
         #[cfg(target_os = "macos")]
         None => {
@@ -133,15 +142,16 @@ fn main() {
                 hidden.store(!seen, Ordering::Relaxed);
                 reader.thread().unpark();
             };
-            window::run(Box::new(move || news.try_iter().last()), Box::new(seen));
+            window::run(Box::new(move || news.try_iter().last()), Box::new(seen), style);
         }
     }
 }
 
 /// One picture without a window, for a test or a document.
-fn picture(file: &str, demo: bool, (w, h): (i32, i32), mouse: Option<(i32, i32)>, after: f32, now: i64) {
+fn picture(file: &str, demo: bool, style: Style, (w, h): (i32, i32), mouse: Option<(i32, i32)>, after: f32, now: i64) {
     let mut office = office::Office::new();
     office.mouse = mouse;
+    office.set_style(style);
     office.resize(w, h);
     if !demo {
         match feed::Source::new(&t3_home()).poll() {
@@ -160,10 +170,11 @@ fn picture(file: &str, demo: bool, (w, h): (i32, i32), mouse: Option<(i32, i32)>
         office.tick(now);
     }
     office.paint(&mut canvas, now);
-    // As macOS does it in the window: it scales a picture that has fewer pixels.
+    // As macOS does it in the window: it scales a picture that has fewer pixels. Large pixels stay sharp.
     let (scale, (wide, high)) = (canvas.fine / office.plan().zoom, canvas.size());
     let at = |v: i32, most: i32| {
         let v = ((v as f32 + 0.5) * scale - 0.5).max(0.0);
+        let v = if style == Style::Pixel { (v + 0.5).floor() } else { v };
         ((v as i32).min(most - 1), (v as i32 + 1).min(most - 1), v.fract())
     };
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);

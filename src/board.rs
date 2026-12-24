@@ -1,6 +1,6 @@
 //! The whiteboard in the lounge: the tokens of the last 24 hours, and of all time.
 
-use crate::draw::{Canvas, Paint, Rgb, Shape, WHITE, text_w};
+use crate::draw::{Canvas, Paint, Rgb, Shape, Slate, WHITE};
 use crate::season::date;
 use crate::tokens::{Tokens, short};
 
@@ -119,12 +119,12 @@ pub fn hit((left, top): (i32, i32), (x, y): (i32, i32)) -> bool {
     (left..left + WIDTH).contains(&x) && (top..top + HEIGHT).contains(&y)
 }
 
-pub fn card(c: &mut Canvas, (left, top): (i32, i32), tokens: &Tokens) {
+pub fn card<S: Slate>(c: &mut S, (left, top): (i32, i32), tokens: &Tokens) {
     let (year, month, day) = date(crate::local(tokens.since).div_euclid(86400));
     let since = format!("Since {day:02}/{month:02}/{year}");
-    let (w, h) = (112, 54);
-    let x = (left + WIDTH / 2 - w / 2).clamp(2, (c.w - w - 2).max(2));
-    let y = if top > h + 5 { top - h - 4 } else { (top + HEIGHT + 3).min(c.h - h - 2) };
+    let ((w, h), most) = ((112, 54), c.units());
+    let x = (left + WIDTH / 2 - w / 2).clamp(2, (most.0 - w - 2).max(2));
+    let y = if top > h + 5 { top - h - 4 } else { (top + HEIGHT + 3).min(most.1 - h - 2) };
     c.panel(x, y, w, h);
     let [today, all] = figures(tokens);
     let rows = [
@@ -137,7 +137,7 @@ pub fn card(c: &mut Canvas, (left, top): (i32, i32), tokens: &Tokens) {
         let y = y + 5 + n as i32 * 12;
         c.text(label, x + 6, y, if n == 0 { WHITE } else { SOFT });
         if !figure.is_empty() {
-            c.text(figure, x + w - 6 - text_w(figure), y, *colour);
+            c.text(figure, x + w - 6 - S::text_w(figure), y, *colour);
         }
     }
 }
