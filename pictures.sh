@@ -49,9 +49,14 @@ for name in day dusk night spring easter kingsday halloween winter christmas new
   half $name
 done
 
-# The other style: one pixel of its art is a square, so it stays sharp.
+# The pixel style: one pixel of its art is a square, so it stays sharp.
 shot pixel --style pixel --date 2026-06-10 --clock 14:30
 half pixel neighbor
+# The space station.
+shot station --style station --date 2026-06-10 --clock 14:30
+shot station-night --style station --date 2026-06-10 --clock 23:30
+half station
+half station-night
 
 # Who is who.
 shot card --date 2026-06-10 --clock 14:30 --mouse 1144x545

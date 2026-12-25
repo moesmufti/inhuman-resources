@@ -189,13 +189,44 @@ And it knows the date. You do not have to do anything:
 
 The cat has a hat for most of them.
 
-## Two styles
+## Three styles
 
-Press `s`, or choose `Change Style` in the menu `Window` (⌘S). The office becomes the same office in
-pixel art, with an arcade and a driving simulator in the place of the piano and the fish. Everybody
-stays where they are, and each picture on this page means the same there. The office keeps your choice.
+Choose `Studio`, `Pixel Art` or `Space Station` in the menu `Style`. Press `s` (or ⌘S) for the next one.
+The same people do the same things in each of them. The office keeps your choice.
+
+**Pixel** is the same office in pixel art, with an arcade and a driving simulator in the place of the piano
+and the fish. Each picture on this page means the same there.
 
 <img src="assets/readme/pixel.png" width="800" alt="The same office in pixel art">
+
+**Station** is a space station in orbit, with one view of the Earth behind all decks. Put the mouse on
+somebody there too: it is the same card. The work and the screens are the same as in the studio.
+This is different:
+
+<img src="assets/readme/station.png" width="800" alt="The station by day: one person waves before a yellow airlock, small teams float outside on safety lines, and a large team works in a docked module">
+
+| In the office | In the station |
+|---|---|
+| Needs you: a warm light and a hand up | Waves in the yellow light of an open airlock. The desk makes room, and a small screen shows a question mark |
+| A small team on balloons | Astronauts outside. Their safety lines come through a ring in the glass, to the hand of the boss |
+| The work of an intern fails: it flies away | The line breaks, and the astronaut drifts away |
+| A large team on a rug | A module docks. Its edge has the colour of the team |
+| Done, and you did not look yet: a green check | Back from a mission: the check is on a flag |
+| Done, and you read it: the piano and more | Ping-pong without gravity, alone against half a table or with two, the fish in a ball of water, and more |
+| Failed: a private rain cloud | A private meteor shower |
+| Out of tokens: sleeps on a chair | Sleeps in a pod until the limit ends |
+| Batteries | Tanks of oxygen, with the same marks |
+| The whiteboard | A display with the same two figures |
+| Bright windows in the city | Small towns on the night side of the Earth, one for each thread that you snoozed |
+| The bird of the clock | A small probe comes out of its hatch at the first post of the window |
+| The cat on its robot vacuum cleaner | The same cat, with a fishbowl on its head, on a drone. It sits next to who waits the longest |
+| The door | The tunnel on the left. Nobody walks here: they glide |
+
+The Earth follows the real time of day as well, and in the dark it shows its night side. In the winter there
+is frost on the glass, with ice crystals outside. In spring and autumn some petals or leaves float around the
+plant in the lounge.
+
+<img src="assets/readme/station-night.png" width="800" alt="The station at night, with towns on the dark side of the Earth">
 
 ## On the lock screen
 
@@ -230,7 +261,7 @@ So you see from the sofa if somebody needs you.
   built it from. It does not fetch.
 - It takes titles, states and kinds of activity. It does not use the text of prompts, commands,
   files or answers.
-- It is light: about 30 MB of memory in the pixel style and 60 MB in the other one (more in a large
+- It is light: about 30 MB of memory in the pixel style and 60 MB in the other two (more in a large
   window, and for a moment when it reads a large token count), and 1 to 2% of one processor core while
   agents work. It paints only what changed: 12 times per second when somebody walks or a balloon comes
   or goes, 2 times per second in a calm office (4 with the mouse in the window), and never when nobody
@@ -241,7 +272,7 @@ So you see from the sofa if somebody needs you.
 
 ## Good to know
 
-- In the window, `f` is full screen and `s` is the other style. The usual keys of a Mac work too.
+- In the window, `f` is full screen and `s` is the next style. The usual keys of a Mac work too.
 - A click opens a thread with its `t3code://` link. The program itself changes nothing in T3 Code.
 - A parcel next to the door: there is a newer version. Do `git pull` and `./app.sh`, and open the
   new app. The parcel comes after a `git fetch`. T3 Code can do that by itself: see `Git fetch
@@ -263,7 +294,7 @@ So you see from the sofa if somebody needs you.
 
 ## Change it
 
-The program is small: about 14,000 lines of Rust with its tests, and SQLite and macOS do the rest. `AGENTS.md` has
+The program is small: about 17,000 lines of Rust with its tests, and SQLite and macOS do the rest. `AGENTS.md` has
 the rules of the house, for people and for agents.
 
 | File | Content |
@@ -282,7 +313,8 @@ the rules of the house, for people and for agents.
 | `src/draw.rs` | Shapes, light and the cards |
 | `src/font.rs` | The letters |
 | `src/pages.rs` | The picture in memory that macOS shows |
-| `src/office/pixel/` | The other style: only how it looks |
+| `src/office/pixel/` | The pixel style: only how it looks |
+| `src/office/station.rs`, `src/office/station/` | The space station: how it looks, and the places outside |
 | `src/window.rs` | The macOS window |
 | `src/lock.rs` | In front of the lock screen |
 | `src/season.rs` | The seasons and the feasts |
@@ -297,7 +329,7 @@ cargo clippy --release
 ## Credits
 
 The idea comes from [Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents) by Pablo De Lucca
-(MIT). The art of the first style is new, and it is made in code. The pixel style uses the furniture,
+(MIT). The art of the studio and of the station is new, and it is made in code. The pixel style uses the furniture,
 the people and the table of skin colours of Pixel Agents, some of it changed. Those people are based on
 [MetroCity](https://jik-a-4.itch.io/metrocity-free-topdown-character-pack) by JIK-A-4 (CC0).
 The rest of the pixel art is made here, and its letters are the classic 5x7 font. See [LICENSE](LICENSE).
