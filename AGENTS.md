@@ -57,6 +57,8 @@
     `src/office/station.rs` with `src/office/station/` for the station. That one also has the places that only
     the station has: outside the glass, at an airlock and in the tunnel. The station uses the people and the
     screens of the studio, so look at both when you change these. A new meaning needs a picture in each.
+    Only in the studio the first two interns sit next to their boss (`help` and `beside` in `src/office.rs`).
+    The four chairs at a table for two just fit: look at all of them when you change one.
     `assets/people` and `assets/office` are only for the pixel style and are not ours: keep the credits in
     `README.md` and `LICENSE`. Make the art of the studio and of the station in code.
 15. In the station nobody and nothing outside is in front of a post, a wall, a desk or a person:

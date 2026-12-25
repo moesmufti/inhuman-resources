@@ -9,10 +9,10 @@ use crate::battery::Dock;
 use crate::board;
 use crate::draw::{self, Canvas, Paint, Pen, Rgb, Shape, Slate, WHITE, alpha, hash, hi, lo, mix, tone};
 use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State, spare_colour};
+use crate::motion::{Game, LIFT, SIT, STRIDE, Stir, WALK, arc, drift, ease};
 use crate::people::{self, Arm, Look, Pose};
 use crate::props;
 use crate::room::{self, Sun};
-use crate::motion::{Game, LIFT, SIT, STRIDE, Stir, WALK, arc, drift, ease};
 use crate::screen;
 use crate::season::{self, Season};
 use crate::tokens::Tokens;
@@ -23,10 +23,10 @@ const CELL_W: i32 = 84;
 /// picture up.
 const FINE: f32 = 4.0;
 const BALLOONS: usize = 6;
-/// The first interns get a stool next to their boss. The others float.
-const STOOLS: usize = 2;
-/// How long it takes to come to a stool, and to leave it.
-const COMES: f32 = 0.45;
+/// The first interns get a chair next to their boss. The others float.
+const CHAIRS: usize = 2;
+/// How long it takes to roll to the desk, and to leave it.
+const COMES: f32 = 0.7;
 const BENCH_SEATS: usize = 15;
 /// The cat has its own lane, between the desks and the lounge.
 const LANE: i32 = 14;
@@ -583,26 +583,56 @@ struct Worker {
     busy: (Arm, f32),
 }
 
-/// An intern on a balloon or at the team table.
+/// An intern on a balloon, next to its boss or at the team table.
+#[derive(Clone)]
 struct Float {
     intern: Intern,
     look: Look,
     seated: bool,
-    /// It sits on this stool next to its boss.
-    stool: Option<usize>,
+    /// It sits on this chair next to its boss.
+    chair: Option<usize>,
+    /// How you see that chair, and at which side the boss is: it stays so when the boss goes away.
+    view: (i32, f32),
+    /// The middle of the desk there.
+    desk: f32,
+    /// Itself in the place that it just left: a balloon when it took a chair, and the other way around.
+    was: Option<Box<Float>>,
     x: f32,
     y: f32,
     vx: f32,
     vy: f32,
+    /// How long it is in its place. Who was there before us is there for ever.
     age: f32,
     /// After the end: did it go well, and how long ago.
     end: Option<(bool, f32)>,
 }
 
 impl Float {
+    /// How far it came in, from 0 to 1.
+    fn came(&self) -> f32 {
+        ease(self.age / COMES)
+    }
+
+    /// How much you see of who sits next to the boss, from 0 to 1.
+    fn seen(&self) -> f32 {
+        self.came() * (1.0 - self.end.map_or(0.0, |e| ease(e.1 / COMES)))
+    }
+
+    /// Itself in the place that it leaves now, and how much you still see of it.
+    fn left(&self) -> Option<(&Float, f32)> {
+        self.was.as_deref().filter(|_| self.age < COMES).map(|was| (was, 1.0 - self.came()))
+    }
+
+    /// Go to another place: here it fades away, and there it comes.
+    fn moves_on(&mut self) {
+        self.was = None;
+        self.was = Some(Box::new(self.clone()));
+        self.age = 0.0;
+    }
+
     /// Does it move so that you see all steps?
     fn moves(&self) -> bool {
-        if self.stool.is_some() {
+        if self.chair.is_some() {
             return self.age < COMES || self.end.is_some();
         }
         // Who drifts away outside the station goes slowly after a moment.
@@ -669,7 +699,8 @@ impl Worker {
             // In front of the airlock.
             return station::ASIDE[self.view as usize];
         }
-        [(0.0, 0.0), (9.0, 7.0), (0.0, 3.0), (0.0, 3.0)][self.view as usize]
+        // The second intern sits at that side.
+        [(0.0, 0.0), (9.0 - 3.0 * self.help(1), 7.0), (0.0, 3.0), (0.0, 3.0)][self.view as usize]
     }
 
     /// Does it stand, or does it go to stand?
@@ -846,19 +877,23 @@ impl Worker {
         }
     }
 
-    /// The stools next to it: on both sides, or at the long side of a table for two.
-    fn stool(&self, n: usize) -> (f32, f32) {
+    /// The chairs of its helpers: on both sides, or at the long side of a table for two.
+    fn beside(&self, n: usize) -> (f32, f32) {
         let (dx, dy) = match self.view {
             0 => ([20.5, -20.5][n], 0.0),
-            1 => ([19.5, -19.5][n], 0.6),
-            view => ([26.0, 44.0][n] * if view == 2 { 1.0 } else { -1.0 }, 1.0),
+            // The first one is not at the side of the hand that goes up, and the second one makes room for it.
+            1 => {
+                let room = 4.0 * ease(self.upright);
+                ([-20.5, 20.5 + room][n], -3.0)
+            }
+            view => ([20.6, 35.4][n] * if view == 2 { 1.0 } else { -1.0 }, 1.0),
         };
         (self.x + dx, self.y + dy)
     }
 
-    /// Does an intern sit on this stool?
-    fn has_help(&self, n: usize) -> bool {
-        self.floats.iter().any(|f| f.stool == Some(n))
+    /// How much you see of an intern on this chair, from 0 to 1. One can take the place of another.
+    fn help(&self, n: usize) -> f32 {
+        self.floats.iter().filter(|f| f.chair == Some(n)).map(Float::seen).sum::<f32>().min(1.0)
     }
 
     fn benches(&self) -> usize {
@@ -927,6 +962,8 @@ pub struct Office {
     /// The places of who has time for a game.
     plays: Vec<Spot>,
     naps: Vec<Spot>,
+    /// The desks where an intern hides the lamp.
+    helped: Vec<Spot>,
     accounts: HashMap<String, Account>,
     limits: Vec<(Limit, Rgb)>,
     tokens: Option<Tokens>,
@@ -965,6 +1002,7 @@ impl Office {
             calls: vec![],
             plays: vec![],
             naps: vec![],
+            helped: vec![],
             accounts: HashMap::new(),
             limits: vec![],
             tokens: None,
@@ -1094,6 +1132,10 @@ impl Office {
         let mut tables = plan.tables.iter().enumerate();
         for w in self.workers.iter_mut().filter(|w| !w.leaves()) {
             if w.benches() > 0 && wants_desk(&w.person.state) {
+                // Who is just ready next to the boss hands in its paper, and does not go along.
+                let brings = |f: &&Float| f.chair.is_some() && matches!(f.end, Some((true, 0.0)));
+                w.papers += w.floats.iter().filter(brings).count() as i32;
+                w.floats.retain(|f| f.chair.is_none() || f.end.is_none());
                 let (i, table) = tables.next().unwrap();
                 let desk = Spot::Desk(plan.regular + i as i32);
                 w.spot = Some(desk);
@@ -1101,14 +1143,13 @@ impl Office {
                 w.view = 0;
                 (w.x, w.y) = plan.at(desk);
                 for (n, f) in w.floats.iter_mut().filter(|f| f.end.is_none()).enumerate() {
-                    (f.seated, f.stool) = (true, None);
+                    (f.seated, f.chair, f.was) = (true, None, None);
                     (f.x, f.y) = table.seat(n);
                     (f.vx, f.vy) = (0.0, 0.0);
                 }
             } else {
                 for f in &mut w.floats {
                     if f.seated {
-                        f.stool = None;
                         f.seated = false;
                         (f.x, f.y) = (w.x, w.y - 18.0);
                         f.age = 0.0;
@@ -1186,7 +1227,9 @@ impl Office {
         let (dx, dy) = if self.plan.style == Style::Station {
             [(3.0, 17.0), (3.0, 5.0), (18.0, 5.0), (-18.0, 5.0)]
         } else {
-            [(-20.0, 20.0), self.plan.style.of((24.0, 8.0), (-20.0, 3.0)), (18.0, 7.0), (-18.0, 7.0)]
+            // With an intern on that side it sits at the other foot.
+            let side = if first.floats.iter().any(|f| f.chair == Some(1)) { (-7.0, 9.0) } else { (24.0, 8.0) };
+            [(-20.0, 20.0), self.plan.style.of(side, (-20.0, 3.0)), (18.0, 7.0), (-18.0, 7.0)]
         }[first.view as usize];
         Some((first.x + dx, first.y + dy))
     }
@@ -1278,7 +1321,14 @@ impl Office {
         if style != self.plan.style {
             // Only one style has its pictures in memory.
             (self.pixels, self.room) = (None, Canvas::new(1, 1));
-            self.workers.iter_mut().for_each(|w| w.party = None); // It is on the old floor.
+            for w in &mut self.workers {
+                w.party = None; // It is on the old floor.
+                // Only the studio has chairs for the interns. Who was on the way out has brought its paper.
+                w.floats.retain(|f| f.chair.is_none() || f.end.is_none_or(|e| e.1 == 0.0));
+                for f in &mut w.floats {
+                    (f.chair, f.was, f.age) = (None, None, f32::INFINITY);
+                }
+            }
             self.build(Plan::fit(self.screen, self.need(), style));
             self.seat_all();
             self.snap();
@@ -1441,12 +1491,18 @@ impl Office {
         };
         let plays = self.workers.iter().filter(|w| w.plays() || watches(w)).filter_map(|w| w.spot).collect();
         let naps: Vec<Spot> = self.workers.iter().filter(|w| w.naps()).filter_map(|w| w.spot).collect();
+        // An intern in front of a desk lamp: only a bit of the lamp would come out behind its head.
+        let hides = |f: &Float| f.chair == Some(0) && f.end.is_none() && f.age >= COMES;
+        let helped = self.workers.iter().filter(|w| w.view == 0 && w.works() && w.floats.iter().any(hides));
+        let helped: Vec<Spot> = helped.filter_map(|w| w.spot).collect();
         let same = (sun, season, drinks) == (self.sun, self.season, self.drinks)
-            && [&used, &calls, &plays, &naps] == [&self.used, &self.calls, &self.plays, &self.naps];
+            && [&used, &calls, &plays, &naps] == [&self.used, &self.calls, &self.plays, &self.naps]
+            && helped == self.helped;
         let new = std::mem::take(&mut self.stale) || !same;
         if new {
             (self.sun, self.season, self.drinks) = (sun, season, drinks);
             (self.used, self.calls, self.plays, self.naps) = (used, calls, plays, naps);
+            self.helped = helped;
         }
         if self.plan.style == Style::Pixel {
             let mut art = self.pixels.take().unwrap_or_else(|| Box::new(pixel::Art::new()));
@@ -1460,7 +1516,9 @@ impl Office {
             let used = [&self.used, &self.calls, &self.plays, &self.naps].map(Vec::as_slice);
             let (today, news) = ((sun, season, drinks), (self.newer, self.asleep));
             self.room.again(size, None, |c| match plan.style {
-                Style::Studio => room::paint(c, plan, today, [used[0], used[1], used[2]], news, limits, tokens),
+                Style::Studio => {
+                    room::paint(c, plan, today, [used[0], used[1], used[2], &self.helped], news, limits, tokens)
+                }
                 Style::Station => station::room(c, plan, today, used, news, limits, tokens),
                 Style::Pixel => unreachable!("it has its own room"),
             });
@@ -1521,12 +1579,21 @@ impl Office {
             }
         }
         for w in &order {
-            for f in w.floats.iter().filter(|f| f.stool.is_none()) {
+            for (was, seen) in w.floats.iter().filter_map(Float::left).filter(|(was, _)| was.chair.is_none()) {
+                let place = (was.x as i32 - 24, was.y as i32 - 48, 48, 74);
+                c.same(format_args!("left {} {} {}", hash(&was.intern.id), self.steps, was.look.stir.bits()), |c| {
+                    c.fade(place, seen, |c| self.paint_float(c, was));
+                });
+            }
+            for f in w.floats.iter().filter(|f| f.chair.is_none()) {
                 let (seed, (x, y), (lean, legs)) = (hash(&f.intern.id), self.still(f), self.hangs(f));
                 let key = (seed, x.to_bits(), y.to_bits(), f.seated, f.look.shirt, f.intern.act, f.intern.needs_you);
                 let moves = if f.moves() { self.steps } else { 0 };
                 let stir = (f.look.stir.bits(), lean.to_bits(), legs.to_bits());
-                c.same(format_args!("intern {key:?} {moves} {stir:?}"), |c| self.paint_float(c, f));
+                c.same(format_args!("intern {key:?} {moves} {stir:?}"), |c| {
+                    let seen = if f.left().is_some() { f.came() } else { 1.0 };
+                    c.fade((f.x as i32 - 24, f.y as i32 - 48, 48, 74), seen, |c| self.paint_float(c, f));
+                });
             }
             self.paint_mood(c, w);
         }
@@ -1606,71 +1673,124 @@ impl Office {
     fn paint_person(&self, c: &mut Canvas, w: &Worker) {
         let seed = hash(&w.person.id);
         // The threads go behind the head, and to the belt: so they do not cross another intern.
-        for f in w.floats.iter().filter(|f| f.end.is_none() && !f.seated && f.stool.is_none()) {
+        let mut thread = |f: &Float, seen: f32| {
             let to = self.belt(f);
             let from = boss_of(f, w).map_or(w.hand(Style::Studio, f.x), |b| self.belt(b));
             // Dark against a bright window, and light at night.
-            let ink = alpha(mix(0xFFD5D8D0, 0xFF3E4A55, self.sun.light()), 0.85);
+            let ink = alpha(mix(0xFFD5D8D0, 0xFF3E4A55, self.sun.light()), 0.85 * seen);
             c.thread(from, to, 1.4, 0.45, ink);
+        };
+        for f in w.floats.iter().filter(|f| f.end.is_none() && !f.seated) {
+            if f.chair.is_none() {
+                thread(f, if f.left().is_some() { f.came() } else { 1.0 });
+            }
+            if let Some((was, seen)) = f.left().filter(|(was, _)| was.chair.is_none()) {
+                thread(was, seen);
+            }
         }
         c.same(format_args!("person {}", self.person_key(w, seed)), |c| self.paint_whole_person(c, w, seed));
-        for f in w.floats.iter().filter(|f| f.stool.is_some()) {
-            let key = (hash(&f.intern.id), f.x.to_bits(), f.y.to_bits(), w.view, w.x.to_bits(), w.y.to_bits());
-            let now = (f.look.shirt, f.intern.act, f.intern.needs_you, f.stool, f.age.min(COMES).to_bits());
-            let (end, stir) = (f.end.map(|e| (e.0, e.1.to_bits())), f.look.stir.bits());
-            c.same(format_args!("help {key:?} {now:?} {end:?} {stir}"), |c| self.paint_help(c, w, f));
+        for (f, left) in w.floats.iter().flat_map(|f| [Some((f, 1.0)), f.left()]).flatten() {
+            let Some(chair) = f.chair else { continue };
+            // The papers of the boss are in the place of its own one.
+            let reads = w.papers > 0 && f.view.0 == chair as i32;
+            let key = (hash(&f.intern.id), f.x.to_bits(), f.y.to_bits(), f.view.0, f.view.1.to_bits(), chair);
+            let now = (f.look.shirt, f.intern.act, f.intern.needs_you, reads, f.look.stir.bits());
+            let seen = f.seen() * left;
+            c.same(format_args!("help {key:?} {now:?} {}", seen.to_bits()), |c| {
+                // It comes from the side where the boss is not.
+                let x = f.x - f.view.1 * 3.0 * (1.0 - seen);
+                c.fade((x as i32 - 15, f.y as i32 - 48, 31, 54), seen, |c| self.paint_helper(c, f, x, reads));
+            });
         }
     }
 
-    /// An intern that works next to its boss.
-    fn paint_help(&self, c: &mut Canvas, w: &Worker, f: &Float) {
-        let (x, y) = (f.x, f.y);
-        let seen = ease(f.age / COMES) * (1.0 - f.end.map_or(0.0, |e| ease(e.1 / COMES)));
-        let place = (x as i32 - 14, y as i32 - 44, 29, 48);
-        c.fade(place, seen, |c| self.paint_helper(c, w, f));
-    }
-
-    fn paint_helper(&self, c: &mut Canvas, w: &Worker, f: &Float) {
-        const K: f32 = 0.76;
-        let (x, y, behind) = (f.x, f.y, w.view == 0);
-        let laptop = has_work(f.intern.act) && !on_paper(f.intern.act);
-        let sheet = |c: &mut Canvas, x: f32, y: f32| {
-            c.fill(&Shape::poly(&[(x - 3.4, y + 3.0), (x - 2.6, y), (x + 3.0, y), (x + 3.6, y + 3.0)]), 0xFFC8C8C0);
-            c.fill(&Shape::line(&[(x - 1.8, y + 1.2), (x + 2.2, y + 1.2)], 0.4), 0xFF7E888C);
+    /// An intern in its chair at `x`. `reads`: it does so in the papers of the boss.
+    fn paint_helper(&self, c: &mut Canvas, f: &Float, x: f32, reads: bool) {
+        const SIZE: f32 = 0.85;
+        let (y, (view, to)) = (f.y, f.view);
+        // The first one looks at what the boss does, and the other one at its own work.
+        let looks = f.chair == Some(0);
+        let turn = if looks { to } else { 1.0 };
+        let asks = f.intern.needs_you && f.end.is_none();
+        let laptop = asks || has_work(f.intern.act) && !on_paper(f.intern.act);
+        let paper = !laptop && on_paper(f.intern.act) && !reads;
+        let body = |c: &mut Canvas, view: i32| {
+            let pose = if looks { Pose::Aside(view) } else { Pose::Desk(view) };
+            c.in_soft_light(|c| f.look.paint(&mut Pen::new(c, x, y).scale(turn * SIZE, SIZE), pose, Arm::Keys));
         };
-        if behind {
-            let (dx, dy) = (w.x as i32, w.y as i32 + 12);
-            c.behind(room::front((dx, dy)), |c| {
-                c.in_soft_light(|c| f.look.paint(&mut Pen::new(c, x, y).scale(K, K), Pose::Desk(0), Arm::Keys));
-            });
-            c.shine((x, y - 15.0), (7.0, 7.0), 0xFF7FA9C4, 0.16);
+        let sheet = |c: &mut Canvas, x: f32, y: f32| {
+            c.fill(&Shape::poly(&[(x - 3.4, y + 3.2), (x - 2.8, y), (x + 2.8, y), (x + 3.4, y + 3.2)]), 0xFFC4C4BC);
+            let lines = Shape::line(&[(x - 1.8, y + 1.0), (x + 1.8, y + 1.0)], 0.35);
+            c.fill(&lines.and(Shape::line(&[(x - 2.0, y + 2.1), (x + 1.0, y + 2.1)], 0.35)), 0xFF7E888C);
+        };
+        // Who needs you has the same screen as a boss who does.
+        let alarm = |top: f32, end: f32| Paint::Down(top, 0xFFFFC05A, end, 0xFFF09A2C);
+        if view == 0 {
+            // The desk hides the chair.
+            c.behind(room::front(((x + to * 20.5) as i32, y as i32 + 12)), |c| body(c, 0));
+            if !laptop {
+                let near = if paper { 3.0 } else { 0.9 };
+                c.in_soft_light(|c| f.look.forearms(&mut Pen::new(c, x, y).scale(turn * SIZE, SIZE), near));
+            }
             c.in_light(|c| {
                 if laptop {
-                    let lid = Shape::corners(x - 5.0, y - 12.4, 10.0, 6.8, [0.7, 0.7, 0.2, 0.2]);
-                    c.fill(&Shape::round(x - 5.4, y - 6.0, 10.8, 1.0, 0.4), 0xFF6E7983);
-                    c.fill(&lid, Paint::Down(y - 12.4, 0xFFA3AEB6, y - 5.6, 0xFF75818B));
-                    c.fill(&Shape::disc(x, y - 9.0, 1.0, 1.0), f.look.shirt);
-                } else if on_paper(f.intern.act) {
-                    sheet(c, x, y - 8.4);
+                    c.haze((x - 5.6, y - 5.4, 11.2, 1.0), 0.5, 1.2, 0x8C060A14);
+                    c.fill(&Shape::round(x - 5.7, y - 6.3, 11.4, 1.0, 0.4), 0xFF6E7983);
+                    let lid = Shape::corners(x - 5.3, y - 13.2, 10.6, 7.2, [0.7, 0.7, 0.2, 0.2]);
+                    if asks {
+                        return c.bright(|c| {
+                            c.fill(&lid, alarm(y - 13.2, y - 6.0));
+                            screen::ask(&mut Pen::new(c, x, y - 9.6).scale(0.62, 0.62));
+                        });
+                    }
+                    c.fill(&lid, Paint::Down(y - 13.2, 0xFFA3AEB6, y - 6.0, 0xFF75818B));
+                    screen::sticker(&mut Pen::new(c, x, y - 9.6).scale(0.78, 0.78), f.intern.act, f.look.shirt);
+                } else if paper {
+                    sheet(c, x, y - 8.6);
                 }
             });
+            if asks {
+                c.shine((x, y - 10.0), (13.0, 11.0), room::AMBER, 0.12);
+            } else if laptop {
+                c.shine((x, y - 17.0), (8.5, 8.5), screen::glow(Some(f.intern.act)), 0.11);
+            }
         } else {
+            // On the desk in front of it, and not at the things of the boss. At a table for two that is
+            // also in front of the foot of the monitor.
+            let (up, aside) = if view == 1 {
+                (y - 2.0, (x - to * 3.4).clamp(f.desk - 22.6, f.desk + 22.6) - x)
+            } else {
+                (y + 1.8, -to * 5.6)
+            };
             c.in_light(|c| {
                 if laptop {
-                    c.fill(&Shape::round(x - 5.2, y - 28.6, 10.4, 6.6, 0.6), 0xFF2A333E);
-                    c.fill(&Shape::rect(x - 4.6, y - 28.0, 9.2, 5.4), 0xFF4D6B7F);
-                    c.fill(&Shape::poly(&[(x - 5.2, y - 22.0), (x + 5.2, y - 22.0), (x + 6.0, y - 19.6), (x - 6.0, y - 19.6)]), 0xFF8A969E);
-                } else if on_paper(f.intern.act) {
-                    sheet(c, x + 5.0, y - 21.0);
+                    let x = x + if view == 1 { aside } else { 0.0 };
+                    c.haze((x - 5.4, up - 22.0, 10.8, 2.0), 0.6, 1.2, 0x70060A14);
+                    let keys = [(x - 5.0, up - 22.6), (x + 5.0, up - 22.6), (x + 5.6, up - 20.2), (x - 5.6, up - 20.2)];
+                    c.fill(&Shape::poly(&keys), 0xFF8A969E);
+                } else if paper {
+                    sheet(c, x + aside, y - 23.0);
                 }
-                room::small_stool(c, x, y);
+                room::small_chair_foot(c, x, y, SIZE);
             });
-            c.in_soft_light(|c| f.look.paint(&mut Pen::new(c, x, y).scale(K, K), Pose::Stool(0.0), Arm::Down));
-        }
-        if f.intern.needs_you && f.end.is_none() {
-            let up = if behind { 32.0 } else { 34.0 };
-            c.shine((x, y - up), (9.0, 9.0), room::AMBER, 0.45);
-            c.fill(&Shape::disc(x, y - up, 1.7, 1.7), Canvas::CALL);
+            if laptop {
+                let x = x + if view == 1 { aside } else { 0.0 };
+                c.fill(&Shape::round(x - 5.0, up - 29.4, 10.0, 6.8, 0.6), 0xFF2A333E);
+                let (screen, ink) = (Shape::rect(x - 4.4, up - 28.8, 8.8, 5.6), screen::glow(Some(f.intern.act)));
+                if asks {
+                    c.fill(&screen, alarm(up - 28.8, up - 23.2));
+                    screen::ask(&mut Pen::new(c, x, up - 26.0).scale(0.5, 0.5));
+                    c.shine((x, up - 27.0), (13.0, 11.0), room::AMBER, 0.3);
+                } else {
+                    c.fill(&screen, 0xFF22303C);
+                    for (n, long) in [6.4, 4.0, 7.2].into_iter().enumerate() {
+                        c.fill(&Shape::rect(x - 3.6, up - 27.9 + n as f32 * 1.4, long, 0.5), alpha(ink, 0.75));
+                    }
+                    c.shine((x, up - 27.0), (10.0, 9.0), ink, 0.10);
+                }
+            }
+            body(c, 1);
+            c.in_light(|c| room::small_chair(c, x, y, 1, SIZE));
         }
     }
 
@@ -1682,7 +1802,7 @@ impl Office {
         let key = (
             (self.plans, seed, w.spot, w.view, x.to_bits(), y.to_bits(), w.shirt),
             (&w.person.state, w.papers, self.second(seed), game, w.path.is_empty()),
-            (w.look.stir.bits(), w.upright.to_bits(), w.busy.0, [0, 1].map(|n| w.has_help(n))),
+            (w.look.stir.bits(), w.upright.to_bits(), w.busy.0, [0, 1].map(|n| w.help(n).to_bits())),
         );
         let team: u64 = team(w).iter().fold(0, |all, f| all.rotate_left(5) ^ self.colour(&f.intern.account) as u64);
         draw::key(format_args!("{key:?} {team}"))
@@ -1697,10 +1817,15 @@ impl Office {
         };
         let desk = (0..self.plan.desks()).find(near).map_or((0, 0, 0, 0), |i| room::front(self.plan.desk(i)));
         let works = w.works();
+        // Who stands in front of the desk is also in front of what lies on it.
+        let before = w.calls() && w.view == 1;
+        if before {
+            self.paint_things(c, w, seed);
+        }
         c.behind(desk, |c| {
             c.in_soft_light(|c| if works { self.paint_worker(c, w) } else { self.paint_guest(c, w, seed) });
         });
-        if works {
+        if works && !before {
             self.paint_things(c, w, seed);
         }
     }
@@ -1766,7 +1891,10 @@ impl Office {
         if w.calls() {
             // The chair is pushed away.
             let up = ease(w.upright);
-            let dx = [15.0, -12.0, -10.0, 10.0][view as usize] * up;
+            let dx = [15.0, -12.0, -10.0, 10.0][view as usize];
+            // Not on the chair of an intern at that side.
+            let less = [15.0, -6.0, 0.0, 0.0][view as usize] * w.help(0);
+            let dx = (dx - less) * up;
             room::chair_foot(c, x + dx, y - 1.0);
             room::chair(c, x + dx, y - 1.0, if matches!(view, 1 | 2) { 2 } else { 3 });
             let (x, y) = (x + w.aside(self.plan.style).0 * up, y + w.aside(self.plan.style).1 * up);
@@ -1805,12 +1933,15 @@ impl Office {
             [(-19.0, -3.4), (-21.0, -26.0), (34.0, -23.0), (-34.0, -23.0)][w.view as usize],
             Style::Studio.pile(w.view),
         );
-        let near = if w.has_help(0) { 11.4 } else { 14.0 };
-        let (mx, my) = [(near, -2.0), (13.0, -24.6), (15.0, -17.0), (-15.0, -17.0)][w.view as usize];
+        // Not at the elbow of the first intern.
+        let side = 15.0 - 2.0 * w.help(0);
+        let (mx, my) = [(11.4, -2.0), (13.0, -24.6), (side, -17.0), (-side, -17.0)][w.view as usize];
         c.in_own_colour(|c| {
             // An intern needs the place of the toy.
-            if w.view > 0 || !w.has_help(1) {
-                props::toy(&mut Pen::new(c, x + toy.0, y + toy.1), seed);
+            let (tx, ty) = (x + toy.0, y + toy.1);
+            let free = 1.0 - w.help(if w.view == 1 { 0 } else { 1 });
+            if free > 0.0 {
+                c.fade((tx as i32 - 9, ty as i32 - 18, 18, 22), free, |c| props::toy(&mut Pen::new(c, tx, ty), seed));
             }
             for n in 0..w.papers.min(9) {
                 let (px, py) = (x + (desk.0 + n * 5 % 3) as f32 - 4.0, y + desk.1 as f32 - 1.0 - n as f32 * 0.8);
@@ -1898,7 +2029,7 @@ impl Office {
     /// Where the thread is tied to an intern on a balloon.
     fn belt(&self, f: &Float) -> (f32, f32) {
         let ((x, y), (sin, cos)) = (self.still(f), self.hangs(f).0.sin_cos());
-        if f.stool.is_some() {
+        if f.chair.is_some() {
             return (x, y - 14.0);
         }
         (x - HOLD + HOLD * cos - 13.0 * sin, y - 2.0 + HOLD * sin + 13.0 * cos)
@@ -1993,7 +2124,20 @@ impl Office {
         let over = |cx: f32, cy: f32, (side, up, down)| within((x, y), (cx as i32, cy as i32), (side, up, down));
         let here = || self.workers.iter().filter(|w| w.spot.is_some());
         let intern = here().find_map(|w| {
-            let near = |f: &&Float| f.end.is_none() && over(f.x, f.y, if f.seated { (6, 10, 5) } else if f.stool.is_some() { (7, 28, 0) } else { aloft });
+            let near = |f: &&Float| {
+                f.end.is_none()
+                    && over(
+                        f.x,
+                        f.y,
+                        if f.seated {
+                            (6, 10, 5)
+                        } else if f.chair.is_some() {
+                            (7, 28, 0)
+                        } else {
+                            aloft
+                        },
+                    )
+            };
             w.floats.iter().find(near).map(|f| (w, Some(f)))
         });
         intern.or_else(|| here().find(|w| over(w.x + w.before_airlock(style), w.y, w.size(style))).map(|w| (w, None)))
@@ -2029,7 +2173,13 @@ impl Office {
             Some((w, Some(f))) => {
                 let what = if f.intern.needs_you { NEEDS_YOU } else { doing(f.intern.act) };
                 let note = lasts(what, f.intern.since);
-                let (up, down) = if f.seated { (10, 6) } else if f.stool.is_some() { (28, 1) } else { self.plan.style.of((21, 21), (22, 6)) };
+                let (up, down) = if f.seated {
+                    (10, 6)
+                } else if f.chair.is_some() {
+                    (28, 1)
+                } else {
+                    self.plan.style.of((21, 21), (22, 6))
+                };
                 let place = (f.x as i32, f.y as i32 - up, f.y as i32 + down);
                 // Outside it is beside the suit, so that you still see the line and the boss.
                 let side = if self.plan.style != Style::Station || f.seated {
@@ -2238,12 +2388,15 @@ fn sync_floats(w: &mut Worker, accounts: &HashMap<String, Account>, opened: bool
     for i in w.person.interns.iter().filter(|i| i.ended.is_none()) {
         if !w.floats.iter().any(|f| f.intern.id == i.id) {
             let (x, y) = w.hand(style, w.x);
-            let age = if opened { 0.0 } else { 9.0 };
+            let age = if opened { 0.0 } else { f32::INFINITY };
             w.floats.push(Float {
                 intern: i.clone(),
                 look: Look::new(hash(&i.id), colour_of(accounts, &i.account)),
                 seated: false,
-                stool: None,
+                chair: None,
+                view: (0, 1.0),
+                desk: 0.0,
+                was: None,
                 x,
                 y,
                 vx: 0.0,
@@ -2257,29 +2410,36 @@ fn sync_floats(w: &mut Worker, accounts: &HashMap<String, Account>, opened: bool
 
 /// One step of the interns that sit next to their boss: who comes, who goes, and how many papers they bring.
 fn help(w: &mut Worker, dt: f32) -> i32 {
-    let free = w.works() && w.path.is_empty() && w.benches() == 0;
+    let free = w.works() && w.benches() == 0;
     let mut papers = 0;
-    let places = [0, 1].map(|n| w.stool(n));
-    let mut taken = [false; STOOLS];
-    for f in &mut w.floats {
-        match f.stool {
+    let (places, view, middle) = ([0, 1].map(|n| w.beside(n)), w.view, w.x);
+    let mut taken = [false; CHAIRS];
+    for f in w.floats.iter_mut().filter(|f| f.end.is_none()) {
+        match f.chair {
             Some(n) if free => taken[n] = true,
             Some(_) => {
                 // The boss goes, so it takes a balloon.
-                f.stool = None;
-                (f.y, f.age) = (f.y - 10.0, 0.0);
+                f.moves_on();
+                (f.chair, f.y) = (None, f.y - 10.0);
             }
             None => {}
         }
     }
-    for f in w.floats.iter_mut().filter(|f| free && !f.seated) {
-        if let (None, None, Some(n)) = (f.stool, f.end, taken.iter().position(|t| !t)) {
+    for f in w.floats.iter_mut().filter(|f| !f.seated) {
+        // Who ends has left its chair for the next one.
+        let empty = taken.iter().position(|t| free && !t);
+        if let (None, None, Some(n)) = (f.chair, f.end, empty) {
             taken[n] = true;
-            (f.stool, f.vx, f.vy) = (Some(n), 0.0, 0.0);
-            f.age = if f.age < 9.0 { 0.0 } else { f.age }; // Who was there before us does not come in.
+            if f.age > 0.0 && f.age.is_finite() {
+                f.moves_on();
+            }
+            (f.chair, f.vx, f.vy) = (Some(n), 0.0, 0.0);
         }
-        let Some(n) = f.stool else { continue };
-        (f.x, f.y) = places[n];
+        let Some(n) = f.chair else { continue };
+        if free {
+            (f.x, f.y) = places[n];
+            (f.view, f.desk) = ((view, if f.x < middle { 1.0 } else { -1.0 }), middle);
+        }
         f.age += dt;
         if let Some((ok, t)) = &mut f.end {
             papers += (*ok && *t == 0.0) as i32;
@@ -2301,7 +2461,8 @@ fn float_on(w: &mut Worker, plan: &Plan, outside: &HashMap<String, (f32, f32)>, 
     if plan.style == Style::Studio {
         delivered += help(w, dt);
     }
-    let row: Vec<String> = team(w).iter().filter(|f| !f.seated && f.stool.is_none()).map(|f| f.intern.id.clone()).collect();
+    let row: Vec<String> =
+        team(w).iter().filter(|f| !f.seated && f.chair.is_none()).map(|f| f.intern.id.clone()).collect();
     let mut air = plan.air(w.view_at_rest(), row.len());
     if let (Some(first), Some(last)) = (air.first(), air.last())
         && plan.style == Style::Studio
@@ -2314,6 +2475,10 @@ fn float_on(w: &mut Worker, plan: &Plan, outside: &HashMap<String, (f32, f32)>, 
             air.iter_mut().for_each(|a| a.0 += aside);
         }
     }
+    if w.floats.iter().any(|f| f.chair.is_some()) {
+        // Not with their feet on the head of a helper.
+        air.iter_mut().for_each(|a| a.1 += 7.0);
+    }
     let goals: HashMap<String, (f32, f32)> =
         row.into_iter().zip(air).map(|(id, (dx, up))| (id, (w.x + dx, w.y - up))).collect();
     let (goals, station) = if plan.style == Style::Station { (outside, true) } else { (&goals, false) };
@@ -2321,11 +2486,12 @@ fn float_on(w: &mut Worker, plan: &Plan, outside: &HashMap<String, (f32, f32)>, 
     let (pile, desk) = if works { plan.style.pile(w.view) } else { (16, -2) };
     let (pile, desk) = (w.x + pile as f32, w.y + desk as f32);
     for f in &mut w.floats {
-        if f.seated || f.stool.is_some() {
+        if f.seated || f.chair.is_some() {
             continue;
         }
         let goal = goals.get(&f.intern.id).copied();
-        f.age += dt;
+        // Who was there before us and got no chair comes to a free one like all others.
+        f.age = if f.age.is_finite() { f.age + dt } else { 9.0 };
         let phase = (hash(&f.intern.id) % 100) as f32;
         match &mut f.end {
             Some((true, t)) if station => {
@@ -2368,7 +2534,7 @@ fn float_on(w: &mut Worker, plan: &Plan, outside: &HashMap<String, (f32, f32)>, 
         }
     }
     w.floats.retain(|f| match f.end {
-        Some((_, t)) if f.stool.is_some() => t < COMES,
+        Some((_, t)) if f.chair.is_some() => t < COMES,
         Some((true, t)) => {
             let landed =
                 if station { (f.x - port.0).hypot(f.y - port.1) < 1.0 || t > 4.0 } else { f.y >= desk && t > 0.1 };
@@ -2476,8 +2642,8 @@ mod tests {
             run(&mut o, 3.0);
             let w = &o.workers[0];
             assert_eq!(w.floats.len(), 3);
-            let (sits, floats): (Vec<_>, Vec<_>) = w.floats.iter().partition(|f| f.stool.is_some());
-            assert_eq!(sits.len(), style.of(STOOLS, 0) * (style == Style::Studio) as usize);
+            let (sits, floats): (Vec<_>, Vec<_>) = w.floats.iter().partition(|f| f.chair.is_some());
+            assert_eq!(sits.len(), style.of(CHAIRS, 0) * (style == Style::Studio) as usize);
             assert!(floats.iter().all(|f| f.y < w.y - 25.0), "they float above the head");
             assert!(boss_of(&w.floats[2], w).is_some_and(|b| b.intern.id == "1"));
             o.update(news(vec![person(
@@ -2491,6 +2657,71 @@ mod tests {
             assert_eq!((w.papers, w.floats.len()), (1, 1), "one paper; the failed one brings none");
             assert!(boss_of(&w.floats[0], w).is_none(), "the last one is now tied to the boss");
         });
+    }
+
+    #[test]
+    fn an_intern_leaves_its_chair_for_another_style() {
+        let team = |end| person("x", WORK, ["1", "2", "3"].map(|id| intern(id, None, end)).to_vec());
+        for style in [Style::Station, Style::Pixel] {
+            let mut o = office(Style::Studio);
+            o.resize(1600, 900);
+            o.update(news(vec![team(None)]));
+            run(&mut o, 5.0);
+            o.set_style(style);
+            assert!(o.workers[0].floats.iter().all(|f| f.chair.is_none()));
+            run(&mut o, 5.0);
+            o.update(news(vec![team(Some(true))]));
+            run(&mut o, 15.0);
+            assert_eq!((o.workers[0].floats.len(), o.workers[0].papers), (0, 3));
+        }
+    }
+
+    #[test]
+    fn an_intern_does_not_jump_to_a_chair_or_away_from_it() {
+        // It was there before us, or it came later.
+        for later in [false, true] {
+            let mut o = office(Style::Studio);
+            o.resize(1600, 900);
+            let team =
+                |end| person("x", WORK, vec![intern("1", None, end), intern("2", None, None), intern("3", None, None)]);
+            if later {
+                o.update(news(vec![]));
+            }
+            o.update(news(vec![team(None)]));
+            run(&mut o, 20.0);
+            assert!(o.workers[0].floats[2].chair.is_none());
+            o.update(news(vec![team(Some(true))]));
+            o.tick(0);
+            let third = &o.workers[0].floats[2];
+            assert!(third.chair == Some(0) && third.seen() < 0.1);
+            assert!(third.left().is_some_and(|(was, seen)| was.chair.is_none() && seen > 0.9));
+            run(&mut o, 5.0);
+            assert_eq!((o.workers[0].floats.len(), o.workers[0].papers), (2, 1));
+            // The boss gets up, and the intern still works.
+            o.update(news(vec![Person { state: State::Done { unread: true }, ..team(Some(true)) }]));
+            o.tick(0);
+            let third = &o.workers[0].floats[1];
+            assert!(third.chair.is_none() && third.left().is_some_and(|(was, _)| was.chair == Some(0)));
+        }
+    }
+
+    #[test]
+    fn a_ready_intern_brings_one_paper_when_the_team_grows() {
+        let mut o = office(Style::Studio);
+        o.resize(1600, 900);
+        let team = |more: i32| {
+            let mut all = vec![intern("1", None, (more > 0).then_some(true))];
+            all.extend((2..more + 3).map(|i| intern(&i.to_string(), None, None)));
+            person("x", WORK, all)
+        };
+        o.update(news(vec![team(0)]));
+        run(&mut o, 5.0);
+        o.update(news(vec![team(1)]));
+        run(&mut o, 0.3);
+        o.update(news(vec![team(9)]));
+        run(&mut o, 5.0);
+        assert!(o.workers[0].floats.iter().all(|f| f.seated));
+        assert_eq!(o.workers[0].papers, 1);
     }
 
     #[test]

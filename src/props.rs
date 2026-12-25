@@ -135,7 +135,14 @@ pub fn cat(p: &mut Pen, sits: bool, step: f32, tail: f32, season: Season) {
             // A foot is up while it goes forward.
             let (s, up) = (way * step.sin(), 0.9 * (way * step.cos()).max(0.0));
             let paint = Paint::Down(-4.4, lo(FUR, dark), 0.0, lo(CREAM, dark));
-            p.fill(Shape::limb(&[(x, -4.4, 2.1), (x + s * 0.6 + up * 0.5, -2.6 - up * 0.4, 1.8), (x + s * 1.9, -0.7 - up, 1.5)]), paint);
+            p.fill(
+                Shape::limb(&[
+                    (x, -4.4, 2.1),
+                    (x + s * 0.6 + up * 0.5, -2.6 - up * 0.4, 1.8),
+                    (x + s * 1.9, -0.7 - up, 1.5),
+                ]),
+                paint,
+            );
         }
         let body = [(-6.6, -4.4), (-5.6, -7.4), (-1.0, -7.4), (3.4, -7.8), (5.0, -5.6), (3.4, -3.2), (-5.0, -2.8)];
         p.fill(Shape::blob(&body), Paint::Down(-7.8, hi(FUR, 0.20), -2.8, lo(FUR, 0.20)));

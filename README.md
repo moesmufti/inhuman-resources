@@ -9,7 +9,8 @@
 An unofficial hobby project. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
 A tiny native Mac app for a spare screen. Each thread gets a desk. Its subagents are interns.
-Small teams float on balloons. Large teams sit together. Whoever needs you stands up and raises a hand.
+The first two sit next to their boss, the next ones float on balloons, and a large team sits together.
+Whoever needs you stands up and raises a hand.
 
 <img src="assets/readme/office.gif" width="800" alt="The office with made-up agents: one raises a hand under a warm lamp, interns work together at small desks, one is done and walks to the lounge">
 
@@ -66,7 +67,7 @@ T3 Code opens that thread: also the shortest way to who needs you.
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/interns.png" width="170" alt=""></td>
-<td><b>Works.</b> One person per thread, and the shirt has the colour of its account in T3 Code. The monitor shows the kind of work: a terminal, an editor, files, a web page, a chat with you, a tool, a video call with the interns, a disk cleaner when it makes its context smaller, a screen saver when it thinks, and Pong when it waits. A laptop has a sticker for it on its back. <b>Small teams.</b> Each intern floats on a balloon in the colour of its account. The string leads to its boss, who can also be an intern. A balloon pops when the work is done. If the work fails, it turns grey and flies away.</td>
+<td><b>Works.</b> One person per thread, and the shirt has the colour of its account in T3 Code. The monitor shows the kind of work: a terminal, an editor, files, a web page, a chat with you, a tool, a video call with the interns, a disk cleaner when it makes its context smaller, a screen saver when it thinks, and Pong when it waits. A laptop has a sticker for it on its back. <b>Small teams.</b> The first two interns take a chair next to their boss, with a laptop or a paper. When one of them needs you, its laptop has the question mark. When there are more, the others float on a balloon in the colour of their account. The string leads to the boss, who can also be an intern. Who is done leaves a paper on the desk, and a balloon pops. If the work fails, there is no paper, and a balloon turns grey and flies away.</td>
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/crowd.png" width="170" alt=""></td>
@@ -195,7 +196,8 @@ The cat has a hat for most of them.
 Choose `Studio`, `Pixel Art` or `Space Station` in the menu `Style`. Press `s` (or ⌘S) for the next one.
 The same people do the same things in each of them. The office keeps your choice.
 
-**Pixel** is the same office in pixel art, with the racing simulator in the place of the piano, and an arcade. Each picture on this page means the same there.
+**Pixel** is the same office in pixel art, with the racing simulator in the place of the piano, and an arcade.
+All interns of a small team float there. Each other picture on this page means the same.
 
 <img src="assets/readme/pixel.png" width="800" alt="The same office in pixel art">
 
@@ -208,7 +210,7 @@ This is different:
 | In the office | In the station |
 |---|---|
 | Needs you: a warm light and a hand up | Waves in the yellow light of an open airlock. The desk makes room, and a small screen shows a question mark |
-| A small team on balloons | Astronauts outside. Their safety lines come through a ring in the glass, to the hand of the boss |
+| A small team at the desk or on balloons | Astronauts outside. Their safety lines come through a ring in the glass, to the hand of the boss |
 | The work of an intern fails: it flies away | The line breaks, and the astronaut drifts away |
 | A large team on a rug | A module docks. Its edge has the colour of the team |
 | Done, and you did not look yet: a green check | Back from a mission: the check is on a flag |

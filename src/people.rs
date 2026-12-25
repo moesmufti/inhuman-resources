@@ -54,6 +54,8 @@ pub enum Pose {
     Stand(i32),
     /// At a desk.
     Desk(i32),
+    /// The same (0 front, 1 back), and it looks to the side.
+    Aside(i32),
     /// On a sofa, seen from the front.
     Sofa,
     /// In a low armchair, seen from the side.
@@ -90,13 +92,15 @@ impl Look {
             Pose::Stand(0) => self.front(p, arm),
             Pose::Stand(1) => self.back(p),
             Pose::Stand(_) => self.side(p, arm),
-            Pose::Desk(0) => self.bust(p, arm),
-            Pose::Desk(1) => self.seen_from_behind(p, 0.0, if arm == Arm::Hold { arm } else { Arm::Keys }),
+            Pose::Desk(0) => self.bust(p, arm, 0),
+            Pose::Desk(1) => self.seen_from_behind(p, 0.0, if arm == Arm::Hold { arm } else { Arm::Keys }, 1),
+            Pose::Aside(0) => self.bust(p, arm, 2),
+            Pose::Aside(_) => self.seen_from_behind(p, 0.0, Arm::Keys, 2),
             Pose::Desk(_) => self.at_table(p, arm),
             Pose::Sofa => self.on_sofa(p, arm),
             Pose::Chair => self.in_chair(p, arm),
             Pose::Nap => self.asleep(p),
-            Pose::Stool(up) => self.seen_from_behind(p, up, arm),
+            Pose::Stool(up) => self.seen_from_behind(p, up, arm, 1),
         }
     }
 
@@ -699,7 +703,7 @@ impl Look {
     }
 
     /// Behind a desk: head, shoulders and arms.
-    fn bust(&self, p: &mut Pen, arm: Arm) {
+    fn bust(&self, p: &mut Pen, arm: Arm, face: i32) {
         let p = &mut p.shift(0.0, 5.0 * (1.0 - self.stir.still));
         let p = &mut self.upper(p);
         let raised = matches!(arm, Arm::Mug | Arm::Head | Arm::Hold);
@@ -717,7 +721,7 @@ impl Look {
             );
         }
         self.trunk(p, true);
-        self.head(p, (0.0, -32.9), 0);
+        self.head(p, (0.0, -32.9), face);
         if raised {
             let to = match arm {
                 Arm::Hold => [(8.4, -23.2), (9.2, -30.4)],
@@ -729,8 +733,19 @@ impl Look {
         }
     }
 
+    /// The arms of a `bust` on the desk in front of it, with the hands so far from the middle.
+    pub fn forearms(&self, p: &mut Pen, near: f32) {
+        let p = &mut p.shift(0.0, 5.0 * (1.0 - self.stir.still));
+        for (side, up) in [(-1.0, self.stir.hands[0]), (1.0, self.stir.hands[1])] {
+            let (x, y) = (side * near, -11.8 - up * 0.4);
+            let arm = [(side * 6.0, -17.6, 2.6), (side * 5.0, -14.0, 2.2), (x + side, y, 1.7)];
+            p.fill(Shape::limb(&arm), self.sleeve(0.04));
+            self.hand(p, x, y);
+        }
+    }
+
     /// Seen from behind on a chair (`Keys`), that the caller paints in front, or on a stool.
-    fn seen_from_behind(&self, p: &mut Pen, up: f32, arm: Arm) {
+    fn seen_from_behind(&self, p: &mut Pen, up: f32, arm: Arm, face: i32) {
         let whole = p;
         let sinks = (5.6 - up) * (1.0 - self.stir.still);
         let keys = matches!(arm, Arm::Keys | Arm::Hold);
@@ -782,7 +797,7 @@ impl Look {
             }
         }
         let p = &mut whole.shift(0.0, sinks);
-        self.head(&mut self.upper(p), (0.0, -32.7), 1);
+        self.head(&mut self.upper(p), (0.0, -32.7), face);
     }
 
     /// At the end of a table, seen from the side.
@@ -968,7 +983,11 @@ impl Look {
                 continue;
             }
             p.fill(
-                Shape::limb(&[(side * 4.3, -27.3, 3.3), (side * 5.9, -21.2 - up * 0.8, 2.8), (side * 4.0, -18.6 - up, 2.2)]),
+                Shape::limb(&[
+                    (side * 4.3, -27.3, 3.3),
+                    (side * 5.9, -21.2 - up * 0.8, 2.8),
+                    (side * 4.0, -18.6 - up, 2.2),
+                ]),
                 self.sleeve(0.06),
             );
         }

@@ -841,7 +841,8 @@ impl Office {
                 first = false;
                 for (n, colour) in season.falls().iter().cycle().take(6).enumerate() {
                     let (h, slow) = (hash(&format!("petal {n}")), t / 3.0 + n as f64 * 2.0);
-                    let turn = self.whole(((n * 60) as f64 + (h % 40) as f64 + slow * 7.0).to_radians() as f32 * 2.0) / 2.0;
+                    let turn =
+                        self.whole(((n * 60) as f64 + (h % 40) as f64 + slow * 7.0).to_radians() as f32 * 2.0) / 2.0;
                     let far = 11.0 + (h >> 8) as f32 % 60.0 / 10.0 + self.whole(screen::to_and_fro(slow, 8.0) * 0.25);
                     let at = (x + 4.0 + (n as f32 * 1.05).cos() * far, y - 24.0 + (n as f32 * 1.05).sin() * far * 0.9);
                     c.in_soft_light(|c| things::petal(&mut Pen::new(c, at.0, at.1).turn((0.0, 0.0), turn), *colour));
@@ -907,7 +908,8 @@ impl Office {
                         let end = f.end.map(|e| (e.0, e.1.to_bits()));
                         let key = (seed, x.to_bits(), y.to_bits(), f.look.shirt, f.intern.act, f.intern.needs_you, end);
                         let stir = f.look.stir.bits();
-                        all.rotate_left(7) ^ draw::key(format_args!("{key:?} {:?} {} {stir}", self.drift(f), f.age.min(1.0)))
+                        all.rotate_left(7)
+                            ^ draw::key(format_args!("{key:?} {:?} {} {stir}", self.drift(f), f.age.min(1.0)))
                     });
                     let at = (w.works(), w.calls(), w.view, w.x.to_bits(), w.y.to_bits(), w.ring, self.sun);
                     c.same(format_args!("outside {floor:?} {floats} {at:?}"), |c| self.paint_team(c, w, &team(w)));

@@ -121,7 +121,7 @@ pub fn paint(
     c: &mut Canvas,
     p: &Plan,
     (sun, season, drinks): (Sun, Season, bool),
-    [used, calls, plays]: [&[Spot]; 3],
+    [used, calls, plays, helped]: [&[Spot]; 4],
     (newer, asleep): (bool, usize),
     limits: &[(Limit, Rgb)],
     tokens: Option<&Tokens>,
@@ -130,6 +130,7 @@ pub fn paint(
     let dusk = 1.0 - day;
     // The desks with a lamp above them: the place, how wide, and the light.
     let mut hanging: Vec<(f32, f32, i32, Option<bool>)> = vec![];
+    let mut hidden = vec![];
     for i in 0..p.regular + p.tables.len() as i32 {
         let ((x, y), view) = (p.desk(i), p.faces(i));
         let on = |i: i32| used.contains(&Spot::Desk(i)).then(|| calls.contains(&Spot::Desk(i)));
@@ -139,6 +140,7 @@ pub fn paint(
             _ => on(i),
         };
         hanging.push((x as f32, y as f32, view, light));
+        hidden.push(helped.contains(&Spot::Desk(i)));
     }
     let mut lamps = vec![];
     for &(x, y, view, light) in &hanging {
@@ -288,10 +290,10 @@ pub fn paint(
     }
 
     // The lamps, and their light in the air. Only the first row is below the ceiling.
-    for &(x, y, view, light) in &hanging {
+    for (&(x, y, view, light), hidden) in hanging.iter().zip(hidden) {
         if first(p, y) {
             pendant(c, x, y - 57.0, view == 2, light, dusk);
-        } else {
+        } else if !hidden {
             desk_lamp(c, x, y, view, light, dusk);
         }
     }
@@ -967,50 +969,57 @@ pub fn empty_chair(c: &mut Canvas, p: &Plan, i: i32) {
 }
 
 pub fn chair_foot(c: &mut Canvas, x: f32, y: f32) {
-    ground_shadow(c, x, y, 6.5);
+    small_chair_foot(c, x, y, 1.0);
+}
+
+/// The same with this size.
+pub fn small_chair_foot(c: &mut Canvas, x: f32, y: f32, size: f32) {
+    ground_shadow(c, x, y, 6.5 * size);
+    let p = &mut Pen::new(c, x, y);
+    let p = &mut p.scale(size, size);
     for dx in [-6.0, -3.4, 3.4, 6.0] {
         let dy = if f32::abs(dx) > 4.0 { -1.0 } else { 0.4 };
-        c.fill(&Shape::line(&[(x, y - 2.8), (x + dx, y + dy)], 1.0), lo(STEEL, 0.15));
-        c.fill(&Shape::disc(x + dx, y + dy + 0.5, 0.8, 0.7), 0xFF161B24);
+        p.fill(Shape::line(&[(0.0, -2.8), (dx, dy)], 1.0), lo(STEEL, 0.15));
+        p.fill(Shape::disc(dx, dy + 0.5, 0.8, 0.7), 0xFF161B24);
     }
-    c.fill(&Shape::line(&[(x, y - 9.0), (x, y - 2.4)], 1.4), Paint::Across(x - 0.7, 0xFF6B7682, x + 0.7, 0xFF2B333E));
+    p.fill(Shape::line(&[(0.0, -9.0), (0.0, -2.4)], 1.4), Paint::Across(-0.7, 0xFF6B7682, 0.7, 0xFF2B333E));
 }
 
 /// An office chair: the part behind who sits in it (view 0, 2 and 3) or in front (view 1).
 pub fn chair(c: &mut Canvas, x: f32, y: f32, view: i32) {
+    small_chair(c, x, y, view, 1.0);
+}
+
+/// The same with this size.
+pub fn small_chair(c: &mut Canvas, x: f32, y: f32, view: i32, size: f32) {
+    let p = &mut Pen::new(c, x, y);
+    let p = &mut p.scale(size, size);
     const CLOTH: Rgb = 0xFF46535F;
-    let seat = Paint::Down(y - 11.4, hi(CLOTH, 0.10), y - 8.4, lo(CLOTH, 0.45));
+    let seat = Paint::Down(-11.4, hi(CLOTH, 0.10), -8.4, lo(CLOTH, 0.45));
     match view {
         0 => {
-            c.fill(
-                &Shape::round(x - 5.8, y - 24.0, 11.6, 13.0, 3.0),
-                Paint::Down(y - 24.0, hi(CLOTH, 0.10), y - 11.0, lo(CLOTH, 0.35)),
+            p.fill(
+                Shape::round(-5.8, -24.0, 11.6, 13.0, 3.0),
+                Paint::Down(-24.0, hi(CLOTH, 0.10), -11.0, lo(CLOTH, 0.35)),
             );
-            c.fill(&Shape::round(x - 6.6, y - 11.4, 13.2, 3.0, 1.4), seat);
+            p.fill(Shape::round(-6.6, -11.4, 13.2, 3.0, 1.4), seat);
         }
         1 => {
-            c.fill(&Shape::round(x - 6.6, y - 11.0, 13.2, 3.0, 1.4), seat);
-            c.fill(&Shape::rect(x - 0.9, y - 13.0, 1.8, 4.0), STEEL);
-            c.fill(
-                &Shape::corners(x - 5.7, y - 21.0, 11.4, 9.4, [2.6, 2.6, 3.4, 3.4]),
-                Paint::Down(y - 21.0, hi(CLOTH, 0.18), y - 11.6, lo(CLOTH, 0.32)),
+            p.fill(Shape::round(-6.6, -11.0, 13.2, 3.0, 1.4), seat);
+            p.fill(Shape::rect(-0.9, -13.0, 1.8, 4.0), STEEL);
+            p.fill(
+                Shape::corners(-5.7, -21.0, 11.4, 9.4, [2.6, 2.6, 3.4, 3.4]),
+                Paint::Down(-21.0, hi(CLOTH, 0.18), -11.6, lo(CLOTH, 0.32)),
             );
-            c.fill(&Shape::line(&[(x - 3.6, y - 20.4), (x + 3.6, y - 20.4)], 0.5), alpha(0xFFDDE8EC, 0.22));
+            p.fill(Shape::line(&[(-3.6, -20.4), (3.6, -20.4)], 0.5), alpha(0xFFDDE8EC, 0.22));
         }
         _ => {
             let m = if view == 2 { 1.0 } else { -1.0 };
-            c.fill(&Shape::round(x - 6.0, y - 11.2, 12.0, 2.9, 1.3), seat);
-            c.fill(
-                &Shape::curve(&[(x - m * 4.4, y - 9.6), (x - m * 6.4, y - 12.6), (x - m * 6.2, y - 17.0)], 1.0),
-                STEEL,
-            );
-            c.fill(
-                &Shape::limb(&[
-                    (x - m * 5.4, y - 13.0, 2.0),
-                    (x - m * 5.8, y - 18.0, 2.3),
-                    (x - m * 6.6, y - 23.0, 1.7),
-                ]),
-                Paint::Down(y - 24.0, hi(CLOTH, 0.14), y - 12.0, lo(CLOTH, 0.32)),
+            p.fill(Shape::round(-6.0, -11.2, 12.0, 2.9, 1.3), seat);
+            p.fill(Shape::curve(&[(-m * 4.4, -9.6), (-m * 6.4, -12.6), (-m * 6.2, -17.0)], 1.0), STEEL);
+            p.fill(
+                Shape::limb(&[(-m * 5.4, -13.0, 2.0), (-m * 5.8, -18.0, 2.3), (-m * 6.6, -23.0, 1.7)]),
+                Paint::Down(-24.0, hi(CLOTH, 0.14), -12.0, lo(CLOTH, 0.32)),
             );
         }
     }
@@ -1377,14 +1386,6 @@ pub fn stool(c: &mut Canvas, x: f32, y: f32) {
         c.fill(&Shape::line(&[(x + dx, y - 9.0), (x + dx * 1.06, y - 0.2)], 1.2), 0xFF241F20);
     }
     c.fill(&Shape::round(x - 8.6, y - 11.4, 17.2, 3.6, 1.4), Paint::Down(y - 11.4, 0xFF6A4A40, y - 7.8, 0xFF33262A));
-}
-
-/// A stool on one leg, for who helps at a desk.
-pub fn small_stool(c: &mut Canvas, x: f32, y: f32) {
-    ground_shadow(c, x, y, 5.0);
-    c.fill(&Shape::disc(x, y - 0.6, 4.2, 1.1), lo(STEEL, 0.25));
-    c.fill(&Shape::line(&[(x, y - 8.0), (x, y - 1.0)], 1.2), Paint::Across(x - 0.6, 0xFF6B7682, x + 0.6, 0xFF2B333E));
-    c.fill(&Shape::round(x - 5.0, y - 9.6, 10.0, 2.4, 1.1), Paint::Down(y - 9.6, 0xFF7A5748, y - 7.2, 0xFF3E2C28));
 }
 
 /// The seat of the driving simulator, from behind.
@@ -1834,7 +1835,8 @@ impl Extra {
                 for n in 0..2 {
                     let k = (t / 5.0 + n as f64 * 0.5).fract() as f32;
                     let (up, side) = (fine(k * 6.0), fine(0.7 * (k * 6.0 + n as f32 * 2.0).sin()));
-                    let way = [(x - 2.7, y - 22.4 - up), (x - 3.0 + side, y - 24.4 - up), (x - 2.2 - side, y - 26.4 - up)];
+                    let way =
+                        [(x - 2.7, y - 22.4 - up), (x - 3.0 + side, y - 24.4 - up), (x - 2.2 - side, y - 26.4 - up)];
                     let seen = 0.24 * ease(k * 4.0) * ease((1.0 - k) * 2.0);
                     c.fill(&Shape::curve(&way, 0.7), alpha(0xFFE4EAEA, seen));
                 }
@@ -1904,7 +1906,8 @@ impl Extra {
                 let (left, top) = (x - 19.2, y - 32.8);
                 c.fill(&Shape::rect(left, top, 38.4, 21.4), Paint::Down(top, 0xFF4E7A64, top + 21.4, 0xFF2F5548));
                 c.fill(&Shape::rect(x - 0.2, top, 0.4, 21.4), 0x70D5DEDA);
-                let (bx, by) = (3.0 + fine(screen::to_and_fro(t, 32.0)), 3.0 + fine(screen::to_and_fro(t * 0.9 + 5.0, 14.0)));
+                let (bx, by) =
+                    (3.0 + fine(screen::to_and_fro(t, 32.0)), 3.0 + fine(screen::to_and_fro(t * 0.9 + 5.0, 14.0)));
                 for n in 0..8 {
                     let (home, row) = ((n % 4 * 9 + 4) as f32, (n / 4 * 9 + n % 3 * 2 + 2) as f32);
                     let (px, py) = (home + fine((bx - home) / 3.0), row + fine((by - row) / 3.0));

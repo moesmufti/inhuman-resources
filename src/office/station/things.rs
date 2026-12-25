@@ -643,7 +643,10 @@ pub fn meteors(c: &mut Canvas, s: Skin, (x, y): (f32, f32), stands: bool, t: f64
         let tail = [(mx - r * 0.3, my - r * 0.9), (mx + 4.4 + r, my - 6.4 - r), (mx + r * 0.9, my + r * 0.2)];
         c.fill(&Shape::poly(&tail), Paint::Down(my - 6.4 - r, 0x00CFE4F0, my, alpha(0xFFDCEBF3, 0.78 * seen)));
         let r = r * 1.25;
-        c.fill(&Shape::disc(mx, my, r, r), Paint::Down(my - r, alpha(s.by(0xFFB3A79E, 0xFF94857A), seen), my + r, alpha(0xFF4A423C, seen)));
+        c.fill(
+            &Shape::disc(mx, my, r, r),
+            Paint::Down(my - r, alpha(s.by(0xFFB3A79E, 0xFF94857A), seen), my + r, alpha(0xFF4A423C, seen)),
+        );
     }
 }
 
