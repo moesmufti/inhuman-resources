@@ -12,7 +12,10 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::{Connection, Result};
@@ -25,7 +28,9 @@ pub type Stamp = Vec<(OsString, u64, Option<SystemTime>)>;
 /// A record of the store: its key, its place in the order of the writes, and its value when
 /// the app did not delete it.
 type Record = (Vec<u8>, u64, Option<Vec<u8>>);
-type Newest = HashMap<Vec<u8>, (u64, Option<Vec<u8>>)>;
+type Newest<'a> = HashMap<&'a [u8], (u64, Option<&'a [u8]>)>;
+/// The id of a machine, and the text of a document that the app keeps about it.
+type Document = (String, Rc<str>);
 /// Also how many threads you snoozed.
 type Seen = (Vec<Person>, Vec<Account>, Vec<Limit>, usize);
 
@@ -40,14 +45,50 @@ pub struct Far {
     stamp: Stamp,
     /// A table never changes, so one look at each is enough.
     tables: HashMap<OsString, Vec<Record>>,
-    /// The id of a machine, and a document that the app keeps about it.
-    documents: Vec<(String, String)>,
+    logs: HashMap<OsString, Log>,
+    /// The text of the documents, by their key and the places of their records in the order of the writes.
+    texts: HashMap<(Vec<u8>, u64, u64), Rc<str>>,
+    /// The documents of now, with what they say, and since when.
+    documents: Vec<(Document, Instant, Rc<Page>)>,
     /// The usage overviews that count, by their key and their place in the order of the writes.
     overviews: HashMap<(Vec<u8>, u64), Overview>,
     /// The tokens of the linked machines.
     pub spent: Vec<Spent>,
-    made: Option<Instant>,
     seen: Seen,
+}
+
+/// The app only adds to the end of its log, so one look at each record is enough too.
+#[derive(Default)]
+struct Log {
+    /// Where the last complete group of records ends.
+    done: u64,
+    /// The newest of these records.
+    records: HashMap<Vec<u8>, (u64, Option<Vec<u8>>)>,
+}
+
+impl Log {
+    /// Read what is new.
+    fn read(&mut self, file: &Path) -> std::io::Result<()> {
+        let (mut bytes, mut found) = (vec![], vec![]);
+        let mut file = File::open(file)?;
+        file.seek(SeekFrom::Start(self.done))?;
+        file.read_to_end(&mut bytes)?;
+        self.done = records_of_log(&bytes, self.done, |key, at, value| keep(&mut found, key, at, value));
+        for (key, at, value) in found {
+            let old = self.records.entry(key).or_default();
+            if old.0 <= at {
+                *old = (at, value);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Of all records, only these say something about people or tokens.
+fn keep(found: &mut Vec<Record>, key: &[u8], at: u64, value: Option<&[u8]>) {
+    if wanted(key) || overview_name(key).is_some() {
+        found.push((key.to_vec(), at, value.map(<[u8]>::to_vec)));
+    }
 }
 
 impl Far {
@@ -58,9 +99,9 @@ impl Far {
     }
 
     fn at(app: PathBuf, here: &str) -> Self {
-        let (stamp, tables, documents, overviews, spent) = Default::default();
-        let (here, seen) = (here.into(), Seen::default());
-        Self { app, here, stamp, tables, documents, overviews, spent, made: None, seen }
+        let (stamp, tables, logs, texts, documents) = Default::default();
+        let (here, overviews, spent, seen) = (here.into(), HashMap::new(), vec![], Seen::default());
+        Self { app, here, stamp, tables, logs, texts, documents, overviews, spent, seen }
     }
 
     fn store(&self) -> PathBuf {
@@ -89,74 +130,76 @@ impl Far {
 
     fn look(&mut self) -> Seen {
         let stamp = self.stamp();
+        let mut documents: Vec<Document> = self.documents.iter().map(|d| d.0.clone()).collect();
         if stamp != self.stamp {
-            let documents = self.load(&stamp);
+            documents = self.load(&stamp);
             self.stamp = stamp;
-            // Most writes of the app are about something else.
-            if documents != self.documents {
-                (self.documents, self.made) = (documents, None);
-            }
         }
-        // Time alone changes the state too.
-        if self.made.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
-            self.seen = people(&self.documents, &self.here).unwrap_or_default();
-            self.made = Some(Instant::now());
+        // Most writes of the app are about one document, or about something else. But time alone changes
+        // what a document says too.
+        let same = |a: &Document, b: &Document| a.0 == b.0 && (Rc::ptr_eq(&a.1, &b.1) || a.1 == b.1);
+        let known = |d: &Document| {
+            let old = self.documents.iter().find(|old| same(&old.0, d));
+            old.filter(|old| old.1.elapsed() < Duration::from_secs(30)).cloned()
+        };
+        let known: Vec<_> = documents.iter().map(known).collect();
+        if known.iter().any(Option::is_none) || documents.len() != self.documents.len() {
+            let news = documents.iter().zip(&known).filter(|(_, known)| known.is_none()).map(|(d, _)| d);
+            // One that it cannot read costs all of them.
+            let mut pages = pages(news, &self.here).unwrap_or_default().into_iter();
+            let page =
+                |(d, known): (Document, Option<_>)| known.or_else(|| Some((d, Instant::now(), Rc::new(pages.next()?))));
+            let all: Option<Vec<_>> = documents.into_iter().zip(known).map(page).collect();
+            self.documents = all.unwrap_or_default();
+            self.seen = together(self.documents.iter().map(|d| (&d.0.0[..], &*d.2)), &self.here);
         }
         self.seen.clone()
     }
 
     /// The newest documents for each machine.
-    fn load(&mut self, stamp: &Stamp) -> Vec<(String, String)> {
-        self.tables.retain(|name, _| stamp.iter().any(|s| &s.0 == name));
+    fn load(&mut self, stamp: &Stamp) -> Vec<Document> {
         let store = self.store();
-        let mut newest = Newest::new();
+        let (mut tables, mut logs) = (std::mem::take(&mut self.tables), std::mem::take(&mut self.logs));
+        tables.retain(|name, _| stamp.iter().any(|s| s.0 == *name));
+        logs.retain(|name, _| stamp.iter().any(|s| s.0 == *name));
+        // From a table that is not complete yet: the next time it looks there again.
+        let mut fresh = vec![];
         for (name, ..) in stamp {
-            let is_log = Path::new(name).extension().is_some_and(|e| e == "log");
-            let read = || {
-                let (file, mut found) = (std::fs::read(store.join(name)).unwrap_or_default(), vec![]);
-                let keep = |key: &[u8], at: u64, value: Option<&[u8]>| {
-                    if wanted(key) || overview_name(key).is_some() {
-                        found.push((key.to_vec(), at, value.map(<[u8]>::to_vec)));
-                    }
-                };
-                let whole = match is_log {
-                    true => {
-                        log(&file, keep);
-                        true
-                    }
-                    false => table(&file, keep).is_some(),
-                };
-                (found, whole)
-            };
-            let fresh;
-            let records = if let Some(known) = self.tables.get(name) {
-                known
-            } else {
-                let (found, whole) = read();
-                // The app can still write this table: look at it again then.
-                if whole && !is_log {
-                    self.tables.entry(name.clone()).or_insert(found)
-                } else {
-                    fresh = found;
-                    &fresh
-                }
-            };
-            for (key, at, value) in records.iter() {
-                if newest.get(key).is_none_or(|old| old.0 < *at) {
-                    newest.insert(key.clone(), (*at, value.clone()));
+            let file = store.join(name);
+            if file.extension().is_some_and(|e| e == "log") {
+                _ = logs.entry(name.clone()).or_default().read(&file);
+            } else if !tables.contains_key(name) {
+                let (bytes, mut found) = (std::fs::read(file).unwrap_or_default(), vec![]);
+                match table(&bytes, |key, at, value| keep(&mut found, key, at, value)) {
+                    Some(()) => _ = tables.insert(name.clone(), found),
+                    None => fresh.extend(found),
                 }
             }
         }
+        let mut newest = Newest::new();
+        let old = tables.values().flatten().chain(&fresh).map(|(key, at, value)| (key, at, value));
+        for (key, at, value) in old.chain(logs.values().flat_map(|l| &l.records).map(|(key, r)| (key, &r.0, &r.1))) {
+            if newest.get(&key[..]).is_none_or(|old| old.0 < *at) {
+                newest.insert(key, (*at, value.as_deref()));
+            }
+        }
         self.count(&newest);
+        let mut texts = std::mem::take(&mut self.texts);
         let mut documents = vec![];
-        for (key, (_, value)) in newest.iter().filter(|(key, _)| wanted(key)) {
+        for (&key, &(at, value)) in newest.iter().filter(|(key, _)| wanted(key)) {
             let machine = wide(&key[6..], u16::from_be_bytes);
             // Only the configuration store (4) matters here. Skip the large local thread list.
-            let Some(value) = value.as_deref().filter(|_| key[3] == 1 && (machine != self.here || key[2] == 4)) else {
+            let Some(value) = value.filter(|_| key[3] == 1 && (machine != self.here || key[2] == 4)) else {
                 continue;
             };
-            documents.extend(self.document(key, value, &newest).map(|text| (machine, text)));
+            let id = (key.to_vec(), at, newest.get(&files_of(key)[..]).map_or(0, |f| f.0));
+            let read = || self.document(key, value, &newest).map(Rc::from);
+            if let Some(text) = texts.remove(&id).or_else(read) {
+                self.texts.insert(id, text.clone());
+                documents.push((machine, text));
+            }
         }
+        (self.tables, self.logs) = (tables, logs);
         documents.sort();
         documents
     }
@@ -171,7 +214,7 @@ impl Far {
             .filter_map(|(key, (at, value))| {
                 let name = overview_name(key)?;
                 let first = name.split_once(r#""sinceDay":""#)?.1.get(..10)?.to_owned();
-                Some((*at, name.split_once(OVERVIEW)?.0.to_owned(), first, key, value.as_deref()?))
+                Some((*at, name.split_once(OVERVIEW)?.0.to_owned(), first, *key, (*value)?))
             })
             .collect();
         // This Mac comes first: all its tokens are in the count already.
@@ -185,7 +228,7 @@ impl Far {
             if machines.get(&machine).is_some_and(|m| !here && *m <= first) {
                 continue;
             }
-            let id = (key.clone(), at);
+            let id = (key.to_vec(), at);
             let read = || overview(&self.document(key, value, newest)?).ok();
             let Some(mut overview) = old.remove(&id).or_else(read) else { continue };
             if here {
@@ -220,8 +263,7 @@ impl Far {
 
     /// The text of a value. A large value is in a file, and a record next to it names that file.
     fn document(&self, key: &[u8], value: &[u8], newest: &Newest) -> Option<String> {
-        let files = [&key[..3], &[3], &key[4..]].concat();
-        let (database, files) = (key[1], newest.get(&files).and_then(|f| f.1.as_deref()));
+        let (database, files) = (key[1], newest.get(&files_of(key)[..]).and_then(|f| f.1));
         let mut value = Bytes(value);
         value.varint()?; // The version of the record.
         if !value.0.starts_with(&[0xFF, 0x11, 1]) {
@@ -234,6 +276,11 @@ impl Far {
             format!("IndexedDB/t3code_app_0.indexeddb.blob/{database:x}/{:02x}/{number:04x}", number >> 8 & 0xFF);
         string(&std::fs::read(self.app.join(file)).ok()?)
     }
+}
+
+/// The key of the list of files that belongs to the key of a value.
+fn files_of(key: &[u8]) -> Vec<u8> {
+    [&key[..3], &[3], &key[4..]].concat()
 }
 
 /// Does the T3 Code app run? While it does, it has a link with its process number in its folder.
@@ -327,10 +374,14 @@ fn unsnap(packed: &[u8]) -> Option<Vec<u8>> {
     (out.len() == size).then_some(out)
 }
 
-/// The log has the newest writes: blocks of 32 KB with parts of groups of records.
-fn log(file: &[u8], mut each: impl FnMut(&[u8], u64, Option<&[u8]>)) {
-    let mut group = vec![];
-    for block in file.chunks(32768) {
+const BLOCK: u64 = 32768;
+
+/// The log has the newest writes: blocks of 32 KB with parts of groups of records. These are its bytes
+/// from the end of a group at `from`. Says where the last complete group ends.
+fn records_of_log(bytes: &[u8], from: u64, mut each: impl FnMut(&[u8], u64, Option<&[u8]>)) -> u64 {
+    let (mut group, mut done, mut rest, mut start) = (vec![], from, bytes, from);
+    while !rest.is_empty() {
+        let (block, later) = rest.split_at(rest.len().min((BLOCK - start % BLOCK) as usize));
         let mut b = Bytes(block);
         while b.take(4).is_some() {
             let (Some(length), Some(kind)) = (b.number(2), b.byte()) else { break };
@@ -340,6 +391,7 @@ fn log(file: &[u8], mut each: impl FnMut(&[u8], u64, Option<&[u8]>)) {
             }
             group.extend_from_slice(part);
             if kind == 1 || kind == 4 {
+                done = start + (block.len() - b.0.len()) as u64;
                 let mut g = Bytes(&group);
                 let (Some(first), Some(count)) = (g.number(8), g.number(4)) else { continue };
                 for at in 0..count {
@@ -349,7 +401,10 @@ fn log(file: &[u8], mut each: impl FnMut(&[u8], u64, Option<&[u8]>)) {
                 }
             }
         }
+        start += block.len() as u64;
+        rest = later;
     }
+    done
 }
 
 /// A table has older records: blocks of records, and at the end a block that says where they are.
@@ -576,7 +631,45 @@ fn once(mut readings: Vec<Reading>) -> Vec<Limit> {
     docks.into_iter().flat_map(named).collect()
 }
 
-fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
+/// What one document says about its machine.
+#[derive(Default)]
+struct Page {
+    limits: Vec<(Limit, i64, Option<String>)>,
+    accounts: Vec<Account>,
+    /// The accounts of its threads: the settings can miss one.
+    used: Vec<String>,
+    people: Vec<Person>,
+    asleep: usize,
+}
+
+/// All documents as one.
+fn together<'a>(pages: impl Iterator<Item = (&'a str, &'a Page)>, here: &str) -> Seen {
+    let (mut people, mut accounts, mut reported, mut asleep) = (vec![], vec![], Vec::<Reading>::new(), 0);
+    for (machine, page) in pages {
+        for (limit, checked, who) in page.limits.iter().cloned() {
+            match reported.last_mut() {
+                Some(last) if last.account == limit.account => last.limits.push(limit),
+                _ => {
+                    let account = limit.account.clone();
+                    reported.push(Reading { account, who, checked, here: machine == here, limits: vec![limit] });
+                }
+            }
+        }
+        accounts.extend(page.accounts.iter().cloned());
+        // An account that the settings do not have: its id is its name.
+        for id in &page.used {
+            if !accounts.iter().any(|a: &Account| a.id == *id) {
+                let name = &id[machine.len() + 1..];
+                accounts.push(Account { id: id.clone(), name: name.into(), colour: feed::spare_colour(name) });
+            }
+        }
+        people.extend(page.people.iter().cloned());
+        asleep += page.asleep;
+    }
+    (people, accounts, once(reported), asleep)
+}
+
+fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Result<Vec<Page>> {
     let db = Connection::open_in_memory()?;
     let mut threads = db.prepare(&format!(
         "SELECT json_extract(t.value, '$.id'), substr(json_extract(t.value, '$.title'), 1, {TITLE}),
@@ -624,9 +717,11 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
          FROM json_each(?1, '$.config.providers')",
     )?;
     let mut usage = db.prepare(LIMITS)?;
-    let (mut people, mut accounts, mut reported, mut asleep) = (vec![], vec![], Vec::<Reading>::new(), 0);
+    let mut pages = vec![];
     for (machine, text) in documents {
+        let mut page = Page::default();
         if !db.query_row("SELECT json_valid(?1)", [text], |r| r.get::<_, bool>(0))? {
+            pages.push(page);
             continue;
         }
         // The id of the machine goes in front: two machines can have an account with the same id.
@@ -647,16 +742,9 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
             Ok(Some((limit, r.get::<_, i64>(7)?, r.get::<_, Option<String>>(8)?)))
         })?;
         // A malformed usage window must not hide the rest of the office.
-        for (limit, checked, who) in readings.filter_map(Result::ok).flatten() {
-            match reported.last_mut() {
-                Some(last) if last.account == limit.account => last.limits.push(limit),
-                _ => {
-                    let account = limit.account.clone();
-                    reported.push(Reading { account, who, checked, here: machine == here, limits: vec![limit] });
-                }
-            }
-        }
+        page.limits = readings.filter_map(Result::ok).flatten().collect();
         if machine == here {
+            pages.push(page);
             continue; // feed reads the local people and accounts.
         }
         let found = settings.query_map([text], |r| {
@@ -667,7 +755,7 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
             let name = if label.is_empty() { name } else { format!("{name} on {label}") };
             Ok(Account { id: account(id), name, colour })
         })?;
-        accounts.extend(found.collect::<Result<Vec<_>>>()?);
+        page.accounts = found.collect::<Result<_>>()?;
         let rows = threads.query_map([text], |r| {
             let (status, intern) = (r.get::<_, Option<String>>(3)?.unwrap_or_default(), r.get(4)?);
             // As on this Mac: the question of an intern that is done needs no answer.
@@ -699,11 +787,9 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
             })
         })?;
         let rows = rows.collect::<Result<Vec<_>>>()?;
-        // An account that the settings do not have: its id is its name.
         for row in &rows {
-            if !accounts.iter().any(|a| a.id == row.account) {
-                let name = &row.account[machine.len() + 1..];
-                accounts.push(Account { id: row.account.clone(), name: name.into(), colour: feed::spare_colour(name) });
+            if !page.used.contains(&row.account) {
+                page.used.push(row.account.clone());
             }
         }
         for row in rows.iter().filter(|r| !r.intern) {
@@ -726,13 +812,14 @@ fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
             let since = if live(&row.status) { row.begun } else { row.ended };
             if let Some((state, since)) = feed::state(facts, since, &interns, || Ok(act))? {
                 let (id, title, account) = (row.id.clone(), row.title.clone(), row.account.clone());
-                people.push(Person { id, title, account, state, since, machine: machine.clone(), interns });
+                page.people.push(Person { id, title, account, state, since, machine: machine.clone(), interns });
             } else if row.snoozed && !row.settled {
-                asleep += 1;
+                page.asleep += 1;
             }
         }
+        pages.push(page);
     }
-    Ok((people, accounts, once(reported), asleep))
+    Ok(pages)
 }
 
 /// The interns of `boss` that work, and their interns. The list gives their number, but not for a
@@ -763,6 +850,12 @@ fn team(rows: &[Row], boss: &Row, above: Option<&str>, deep: u8, out: &mut Vec<I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn people(documents: &[(String, String)], here: &str) -> Result<Seen> {
+        let documents: Vec<Document> = documents.iter().map(|(m, text)| (m.clone(), text[..].into())).collect();
+        let pages = pages(documents.iter(), here)?;
+        Ok(together(documents.iter().map(|d| &d.0[..]).zip(&pages), here))
+    }
     use crate::feed::State;
     use crate::season;
 
@@ -870,6 +963,53 @@ mod tests {
         );
         let weekly = |account| Limit { account, period: Period::Weekly, used: 62.0, reset: None, minutes: None };
         assert_eq!(limits, [weekly("codex".into()), weekly(format!("{THERE}/codex"))], "this Mac comes first");
+        std::fs::remove_dir_all(app).unwrap();
+    }
+
+    #[test]
+    fn a_log_that_grows_gives_the_same_as_a_new_look() {
+        let app = std::env::temp_dir().join(format!("inhuman-resources-log-{}", std::process::id()));
+        let mut far = Far::at(app.clone(), HERE);
+        std::fs::create_dir_all(far.store()).unwrap();
+        let mut file: Vec<u8> = vec![];
+        for n in 0..60 {
+            // Records of all sizes, so that they end everywhere in a block, and also just before its end.
+            let list = format!(
+                r#"{{"snapshot":{{"threads":[{{"id":"{n}","title":"{}","status":"running"}}]}}}}"#,
+                "x".repeat(n * 997 % 40_000)
+            );
+            let (key, value) =
+                (key(2, 1, if n % 3 == 0 { THERE } else { "cccccccc-1111-2222-3333-444444444444" }), value(&list));
+            let mut group = [&(n as u64 + 1).to_le_bytes()[..], &[1, 0, 0, 0]].concat();
+            group.extend([&[1][..], &part(&key), &part(&value)].concat());
+            let (mut rest, mut first) = (&group[..], true);
+            while !rest.is_empty() {
+                let room = BLOCK as usize - file.len() % BLOCK as usize;
+                if room < 7 {
+                    file.extend(vec![0; room]);
+                    continue;
+                }
+                let (now, later) = rest.split_at(rest.len().min(room - 7));
+                let kind = match (first, later.is_empty()) {
+                    (true, true) => 1,
+                    (true, false) => 2,
+                    (false, false) => 3,
+                    (false, true) => 4,
+                };
+                file.extend([&[0; 4][..], &(now.len() as u16).to_le_bytes(), &[kind], now].concat());
+                (rest, first) = (later, false);
+                if n % 5 == 0 {
+                    // The app is in the middle of a write.
+                    std::fs::write(far.store().join("000006.log"), &file).unwrap();
+                    far.look();
+                }
+            }
+            std::fs::write(far.store().join("000006.log"), &file).unwrap();
+            let mut new = Far::at(app.clone(), HERE);
+            assert_eq!(far.look().0, new.look().0, "after {n}");
+            assert!(far.seen.0.iter().any(|p| p.id == n.to_string()));
+        }
+        assert!(far.logs.values().all(|l| l.done == file.len() as u64 && l.records.len() == 2));
         std::fs::remove_dir_all(app).unwrap();
     }
 

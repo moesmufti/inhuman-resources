@@ -18,8 +18,8 @@ pub struct Canvas {
     pub h: i32,
     pub fine: f32,
     pub px: Vec<u32>,
-    /// How much of each pixel in one row a shape covers.
-    row: Vec<f32>,
+    /// Room to work in for `raster`.
+    desk: Desk,
     /// The light that falls on each pixel, 128 for the colour as it is. Shapes take it when `lit`.
     pub light: Option<Rc<Light>>,
     pub lit: bool,
@@ -42,6 +42,19 @@ pub struct Canvas {
     news: Vec<Place>,
     /// The number of the room under it.
     saw: u64,
+}
+
+/// What `raster` needs for a shape. It keeps the memory for the next one.
+#[derive(Default)]
+struct Desk {
+    /// How much of each pixel in one row a shape covers.
+    row: Vec<f32>,
+    /// All edges: x and y of the top, y of the end, how far it goes aside per row, and its way.
+    edges: Vec<[f32; 5]>,
+    /// The edges that cross a line.
+    here: Vec<[f32; 5]>,
+    /// Where they cross it, and their way.
+    hits: Vec<(f32, f32)>,
 }
 
 /// A part of a picture, from the left and the top to the right and the end.
@@ -138,7 +151,7 @@ impl Canvas {
             h,
             fine,
             px: vec![],
-            row: vec![],
+            desk: Desk::default(),
             light: None,
             lit: false,
             soft: Soft::All,
@@ -185,7 +198,10 @@ impl Canvas {
         let list = std::mem::take(&mut self.list);
         let all = [0, 0, wide, high];
         let mut parts = vec![];
-        if let (Some(old), Some(new)) = (&dark, &self.light) {
+        // Mostly it is the same light, not only an equal one.
+        if let (Some(old), Some(new)) = (&dark, &self.light)
+            && !Rc::ptr_eq(old, new)
+        {
             old.changes(new).for_each(|p| join(&mut parts, p));
         }
         if let Some(room) = room {
@@ -445,20 +461,21 @@ impl Canvas {
     fn raster(&mut self, points: &[(f32, f32)], ends: &[usize], paint: Paint, [from_x, top, to_x, end]: Place) {
         const STEPS: i32 = 4;
         let (f, wide) = (self.fine, self.size().0);
-        let mut edges: Vec<[f32; 5]> = edges(points, ends)
-            .map(|(a, b)| if a.1 < b.1 { (a, b, 1.0) } else { (b, a, -1.0) })
-            .filter(|(a, b, _)| a.1 < b.1 && b.1 * f > top as f32 && a.1 * f < end as f32)
-            .map(|(a, b, way)| [a.0 * f, a.1 * f, b.1 * f, (b.0 - a.0) / (b.1 - a.1), way])
-            .collect();
-        edges.sort_unstable_by(|a, b| a[1].total_cmp(&b[1]));
-        let mut later = edges.iter().peekable();
-        // The edges that cross this line.
-        let mut here: Vec<&[f32; 5]> = vec![];
-        let mut row = std::mem::take(&mut self.row);
+        let mut desk = std::mem::take(&mut self.desk);
+        let Desk { row, edges: all, here, hits } = &mut desk;
+        all.clear();
+        all.extend(
+            edges(points, ends)
+                .map(|(a, b)| if a.1 < b.1 { (a, b, 1.0) } else { (b, a, -1.0) })
+                .filter(|(a, b, _)| a.1 < b.1 && b.1 * f > top as f32 && a.1 * f < end as f32)
+                .map(|(a, b, way)| [a.0 * f, a.1 * f, b.1 * f, (b.0 - a.0) / (b.1 - a.1), way]),
+        );
+        all.sort_unstable_by(|a, b| a[1].total_cmp(&b[1]));
+        let mut later = all.iter().peekable();
+        here.clear();
         if row.len() <= wide as usize {
             row.resize(wide as usize + 1, 0.0);
         }
-        let mut hits: Vec<(f32, f32)> = vec![];
         let light = self.light.clone().filter(|_| self.lit);
         // The last colour and its light: most pixels next to each other have the same.
         let mut last = (0, 0, 0);
@@ -467,14 +484,21 @@ impl Canvas {
             for step in 0..STEPS {
                 let at = y as f32 + (step as f32 + 0.5) / STEPS as f32;
                 while let Some(e) = later.next_if(|e| e[1] <= at) {
-                    here.push(e);
+                    here.push(*e);
                 }
                 here.retain(|e| at < e[2]);
                 hits.clear();
                 hits.extend(here.iter().map(|e| (e[0] + (at - e[1]) * e[3], e[4])));
-                hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                // Mostly there are two.
+                for n in 1..hits.len() {
+                    let mut n = n;
+                    while n > 0 && hits[n].0 < hits[n - 1].0 {
+                        hits.swap(n, n - 1);
+                        n -= 1;
+                    }
+                }
                 let (mut turns, mut from) = (0.0, 0.0);
-                for &(x, way) in &hits {
+                for &(x, way) in hits.iter() {
                     if turns == 0.0 {
                         from = x;
                     }
@@ -504,6 +528,17 @@ impl Canvas {
             let lights = light.as_ref().map(|l| (&l.map[(y as usize >> l.halved) * l.wide..], l.halved));
             let across = matches!(paint, Paint::Across(..));
             let mut c = paint.at(0.0, (y as f32 + 0.5) / f);
+            if lights.is_none() && !across {
+                for (cover, at) in covers.iter_mut().zip(line) {
+                    match ((c >> 24) as f32 * std::mem::take(cover).min(1.0) + 0.5) as u32 {
+                        0 => {}
+                        255 => *at = c,
+                        a => *at = blend(*at, c, a),
+                    }
+                }
+                row[to_x as usize] = 0.0;
+                continue;
+            }
             for (n, (cover, at)) in covers.iter_mut().zip(line).enumerate() {
                 let (cover, x) = (std::mem::take(cover).min(1.0), left + n);
                 // Two pixels next to each other have the same colour.
@@ -526,7 +561,7 @@ impl Canvas {
             }
             row[to_x as usize] = 0.0;
         }
-        self.row = row;
+        self.desk = desk;
     }
 
     /// A shadow or a light without a hard edge: a box with round corners `r` that fades out over
@@ -563,13 +598,12 @@ impl Canvas {
     /// Fill a box with a part of a picture that is slow to paint. There is no copy of it: when something in
     /// front of it changes, only that part is painted again. The key says all that the picture depends on.
     pub fn backdrop(&mut self, key: std::fmt::Arguments, (x, y, w, h): Box4, far: Far) {
-        let mut hash = Key(0);
-        let _ = std::fmt::write(&mut hash, key);
+        let key = self::key(key);
         let (f, (wide, high)) = (self.fine, self.size());
         let to = |v: f32, most: i32| ((v * f) as i32).clamp(0, most);
         let place = [to(x, wide), to(y, high), to(x + w, wide), to(y + h, high)];
         self.far = Some(far);
-        if !self.write(Art::Backdrop(hash.0), place) {
+        if !self.write(Art::Backdrop(key), place) {
             self.horizon(place);
         }
     }
@@ -1052,9 +1086,21 @@ impl Key {
 
 impl std::fmt::Write for Key {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        s.bytes().for_each(|b| self.add(b as u32, 0));
+        for eight in s.as_bytes().chunks(8) {
+            let mut all = [0; 8];
+            all[..eight.len()].copy_from_slice(eight);
+            let n = u64::from_le_bytes(all);
+            self.add(n as u32, (n >> 32) as u32);
+        }
         Ok(())
     }
+}
+
+/// A number for all that something depends on.
+pub fn key(all: std::fmt::Arguments) -> u64 {
+    let mut key = Key(0);
+    let _ = std::fmt::write(&mut key, all);
+    key.0
 }
 
 impl List {

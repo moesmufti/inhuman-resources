@@ -23,6 +23,8 @@ const AMBER: Rgb = 0xFFFFC02E;
 /// All that this style must remember. It is only there while the office has this style.
 pub struct Art {
     room: Canvas,
+    /// The same pixels, soft.
+    soft_room: Vec<u32>,
     picture: Canvas,
     things: room::Art,
     props: Props,
@@ -41,6 +43,7 @@ impl Art {
     pub fn new() -> Self {
         Self {
             room: Canvas::new(1, 1),
+            soft_room: vec![],
             picture: Canvas::new(1, 1),
             things: room::Art::new(),
             props: Props::new(),
@@ -61,6 +64,8 @@ impl Art {
             self.room = room::paint(plan, &self.things, today, &o.used, parcel, &o.limits, tokens);
             room::homes(&mut self.room, plan, o.sun, o.asleep);
             self.hat = props::hat(o.season);
+            self.soft_room.clone_from(&self.room.px);
+            self.soft_room.iter_mut().for_each(|p| *p = draw::soft(*p));
         }
         let mut picture = std::mem::replace(&mut self.picture, Canvas::new(0, 0));
         (picture.w, picture.h) = (plan.w, plan.h);
@@ -187,7 +192,7 @@ impl Painter<'_> {
             }
         }
         // All is soft, except who needs you.
-        c.soften();
+        c.soften(&self.art.room, &self.art.soft_room);
         for w in order.iter().filter(|w| w.person.state == State::NeedsYou) {
             self.paint_mood(c, w);
         }

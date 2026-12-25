@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::battery::Dock;
 use crate::board;
-use crate::draw::{Canvas, Paint, Pen, Rgb, Shape, Slate, WHITE, alpha, hash, hi, lo, mix, tone};
+use crate::draw::{self, Canvas, Paint, Pen, Rgb, Shape, Slate, WHITE, alpha, hash, hi, lo, mix, tone};
 use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State, spare_colour};
 use crate::people::{self, Arm, Look, Pose};
 use crate::props;
@@ -1408,7 +1408,7 @@ impl Office {
     }
 
     /// All that the picture of somebody depends on.
-    fn person_key(&self, w: &Worker, seed: u64) -> String {
+    fn person_key(&self, w: &Worker, seed: u64) -> u64 {
         let (x, y) = (w.x, w.y);
         let half_second = |half: bool| if half { (self.time * 2.0) as i64 } else { 0 };
         let game = match w.spot {
@@ -1424,7 +1424,7 @@ impl Office {
             if w.path.is_empty() { 0 } else { self.steps },
         );
         let team: u64 = team(w).iter().fold(0, |all, f| all.rotate_left(5) ^ self.colour(&f.intern.account) as u64);
-        format!("{key:?} {team}")
+        draw::key(format_args!("{key:?} {team}"))
     }
 
     fn paint_whole_person(&self, c: &mut Canvas, w: &Worker, seed: u64) {

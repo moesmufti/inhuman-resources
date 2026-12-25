@@ -16,6 +16,14 @@ pub struct Sprite {
     px: Vec<u32>,
 }
 
+/// The same colour with less of it.
+pub fn soft(p: Rgb) -> Rgb {
+    let [b, g, r, _] = p.to_le_bytes().map(u32::from);
+    let gray = (r * 77 + g * 150 + b * 29) >> 8;
+    let soft = |c: u32| (c * 11 + gray * 5) >> 4;
+    0xFF000000 | soft(r) << 16 | soft(g) << 8 | soft(b)
+}
+
 impl Canvas {
     pub fn new(w: i32, h: i32) -> Self {
         Self { w, h, px: vec![INK; (w * h) as usize] }
@@ -69,12 +77,14 @@ impl Canvas {
     }
 
     /// Soft colours: each one goes a part of the way to its own gray.
-    pub fn soften(&mut self) {
-        for p in &mut self.px {
-            let [b, g, r, _] = p.to_le_bytes().map(u32::from);
-            let gray = (r * 77 + g * 150 + b * 29) >> 8;
-            let soft = |c: u32| (c * 11 + gray * 5) >> 4;
-            *p = 0xFF000000 | soft(r) << 16 | soft(g) << 8 | soft(b);
+    pub fn soften(&mut self, room: &Canvas, soft_room: &[u32]) {
+        // Most of it is only the room.
+        for ((some, room), ready) in self.px.chunks_mut(16).zip(room.px.chunks(16)).zip(soft_room.chunks(16)) {
+            if some == room {
+                some.copy_from_slice(ready);
+            } else {
+                some.iter_mut().for_each(|p| *p = soft(*p));
+            }
         }
     }
 
