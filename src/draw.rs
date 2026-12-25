@@ -126,6 +126,8 @@ enum Art {
     Backdrop(u64),
     Keep,
     PutBack,
+    /// All since the last `Keep` is seen only so much, from 0 to 255.
+    Fade(u8),
 }
 
 /// The light in the room. It changes slowly, so with `halved` = 1 one value is enough for 2 by 2 pixels.
@@ -250,6 +252,11 @@ impl Canvas {
                 Art::Grain => self.paper(here),
                 Art::Backdrop(_) => self.horizon(here),
                 Art::Keep => kept.push(self.cut(here)),
+                Art::Fade(seen) => {
+                    if let Some(sprite) = kept.pop() {
+                        self.fade_in(&sprite, seen);
+                    }
+                }
                 Art::PutBack => {
                     if let Some(sprite) = kept.pop() {
                         self.put_back(&sprite);
@@ -693,16 +700,45 @@ impl Canvas {
     }
 
     /// Paint behind something: this box looks the same afterwards.
-    pub fn behind(&mut self, (x, y, w, h): (i32, i32, i32, i32), paint: impl FnOnce(&mut Self)) {
-        let (wide, high) = self.size();
-        let at = |v: i32, most: i32| ((v as f32 * self.fine) as i32).clamp(0, most);
-        let (left, top) = (at(x, wide), at(y, high));
-        let place = [left, top, at(x + w, wide).max(left), at(y + h, high).max(top)];
+    pub fn behind(&mut self, place: (i32, i32, i32, i32), paint: impl FnOnce(&mut Self)) {
+        let place = self.inside(place);
         let kept = (!self.write(Art::Keep, place)).then(|| self.cut(place));
         paint(self);
         match kept {
             Some(sprite) => self.put_back(&sprite),
             None => _ = self.write(Art::PutBack, place),
+        }
+    }
+
+    /// Somebody who comes or goes: what this paints in the box is seen only for a part, from 0 to 1.
+    pub fn fade(&mut self, place: (i32, i32, i32, i32), seen: f32, paint: impl FnOnce(&mut Self)) {
+        let (place, seen) = (self.inside(place), (seen * 255.0) as u8);
+        if seen == 255 {
+            return paint(self);
+        }
+        let kept = (!self.write(Art::Keep, place)).then(|| self.cut(place));
+        paint(self);
+        match kept {
+            Some(sprite) => self.fade_in(&sprite, seen),
+            None => _ = self.write(Art::Fade(seen), place),
+        }
+    }
+
+    /// The pixels of a box in units.
+    fn inside(&self, (x, y, w, h): (i32, i32, i32, i32)) -> Place {
+        let (wide, high) = self.size();
+        let at = |v: i32, most: i32| ((v as f32 * self.fine) as i32).clamp(0, most);
+        let (left, top) = (at(x, wide), at(y, high));
+        [left, top, at(x + w, wide).max(left), at(y + h, high).max(top)]
+    }
+
+    fn fade_in(&mut self, s: &Sprite, seen: u8) {
+        let ([left, top, right, _], wide) = (s.place, self.size().0);
+        for (n, row) in s.px.chunks_exact((right - left).max(1) as usize).enumerate() {
+            let at = ((top + n as i32) * wide + left) as usize;
+            for (now, before) in self.px[at..at + row.len()].iter_mut().zip(row) {
+                *now = mix(*before, *now, seen as f32 / 255.0);
+            }
         }
     }
 
@@ -1110,6 +1146,7 @@ impl Art {
             }
             Art::Keep => key.add(5, 0),
             Art::PutBack => key.add(6, 0),
+            Art::Fade(seen) => key.add(9, seen as u32),
             Art::Grain => key.add(7, 0),
             Art::Backdrop(n) => key.all(&[8, n as u32, (n >> 32) as u32]),
         }

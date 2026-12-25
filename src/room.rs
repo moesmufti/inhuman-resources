@@ -1379,6 +1379,14 @@ pub fn stool(c: &mut Canvas, x: f32, y: f32) {
     c.fill(&Shape::round(x - 8.6, y - 11.4, 17.2, 3.6, 1.4), Paint::Down(y - 11.4, 0xFF6A4A40, y - 7.8, 0xFF33262A));
 }
 
+/// A stool on one leg, for who helps at a desk.
+pub fn small_stool(c: &mut Canvas, x: f32, y: f32) {
+    ground_shadow(c, x, y, 5.0);
+    c.fill(&Shape::disc(x, y - 0.6, 4.2, 1.1), lo(STEEL, 0.25));
+    c.fill(&Shape::line(&[(x, y - 8.0), (x, y - 1.0)], 1.2), Paint::Across(x - 0.6, 0xFF6B7682, x + 0.6, 0xFF2B333E));
+    c.fill(&Shape::round(x - 5.0, y - 9.6, 10.0, 2.4, 1.1), Paint::Down(y - 9.6, 0xFF7A5748, y - 7.2, 0xFF3E2C28));
+}
+
 /// The seat of the driving simulator, from behind.
 pub fn race_seat(c: &mut Canvas, x: f32, y: f32) {
     ground_shadow(c, x, y, 8.0);
