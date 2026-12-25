@@ -263,7 +263,7 @@ So you see from the sofa if somebody needs you.
   files or answers.
 - It is light: about 30 MB of memory in the pixel style and 60 MB in the other two (more in a large
   window, and for a moment when it reads a large token count), and 1 to 2% of one processor core while
-  agents work. It paints only what changed: 12 times per second when somebody walks or a balloon comes
+  agents work. It paints only what changed: 30 times per second when somebody walks or a balloon comes
   or goes, 2 times per second in a calm office (4 with the mouse in the window), and never when nobody
   can see the window.
 - The lock screen: macOS has no public call to show a window there. `src/lock.rs` uses private

@@ -32,10 +32,12 @@ const CUCKOO: i64 = 60;
 const SOFA_W: i32 = 58;
 const SOFA_H: i32 = 46;
 
-pub const STEPS_PER_SECOND: u64 = 12;
+/// The pictures per second while something moves. Also a display with 60 per second shows each one
+/// equally long.
+pub const STEPS_PER_SECOND: u64 = 30;
 /// The steps between two pictures of a calm office.
 #[cfg(target_os = "macos")]
-pub const CALM: u64 = 6;
+pub const CALM: u64 = STEPS_PER_SECOND / 2;
 
 const SOFT: Rgb = 0xFFB9C0D4;
 const NEEDS_YOU: &str = "Needs you";
@@ -1167,7 +1169,7 @@ impl Office {
         strolls || self.workers.iter().any(|w| w.spot.is_some() && busy(w))
     }
 
-    /// One step of 1/12 second.
+    /// One step: the time of one picture while something moves.
     pub fn tick(&mut self, unix: i64) {
         self.now = unix;
         let dt = 1.0 / STEPS_PER_SECOND as f32;
@@ -2074,7 +2076,7 @@ mod tests {
 
     fn run(o: &mut Office, seconds: f32) {
         let mut c = Canvas::new(1, 1);
-        for step in 0..(seconds * 12.0) as i32 {
+        for step in 0..(seconds * STEPS_PER_SECOND as f32) as i32 {
             o.tick(0);
             if step % 6 == 0 {
                 o.paint(&mut c, 0);
@@ -2655,10 +2657,11 @@ mod tests {
             let mut o = office(style);
             o.resize(1600, 900);
             let (start, mut parts, mut changed) = (1_798_000_000, Canvas::new(1, 1), 0);
-            for step in 0..12 * 40 {
+            const S: i64 = STEPS_PER_SECOND as i64;
+            for step in 0..S * 40 {
                 // The sun sets in the mean time.
-                let (second, now) = (step / 12, start + step / 12 + step / 96 * 1500);
-                if step % 12 == 0 {
+                let (second, now) = (step / S, start + step / S + step / (8 * S) * 1500);
+                if step % S == 0 {
                     let mut news = crate::demo::at(second as f32, now);
                     if second % 16 > 11 {
                         // The figures and the accounts come and go.
@@ -2669,11 +2672,11 @@ mod tests {
                         p.state = State::NeedsYou;
                     }
                     o.update(news);
-                    o.mouse = (step % 36 == 0).then_some((700, 300));
+                    o.mouse = (second % 3 == 0).then_some((700, 300));
                 }
                 o.tick(now);
                 changed += o.paint(&mut parts, now) as i32;
-                if step % 5 == 0 {
+                if step % 13 == 0 {
                     // The same with a new room.
                     let (room, mut whole) = (std::mem::replace(&mut o.room, Canvas::new(1, 1)), Canvas::new(1, 1));
                     o.stale = true;
