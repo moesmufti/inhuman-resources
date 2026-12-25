@@ -1688,7 +1688,7 @@ impl Office {
                 thread(was, seen);
             }
         }
-        c.same(format_args!("person {}", self.person_key(w, seed)), |c| self.paint_whole_person(c, w, seed));
+        self.paint_whole_person(c, w, seed);
         for (f, left) in w.floats.iter().flat_map(|f| [Some((f, 1.0)), f.left()]).flatten() {
             let Some(chair) = f.chair else { continue };
             // The papers of the boss are in the place of its own one.
@@ -1794,38 +1794,38 @@ impl Office {
         }
     }
 
-    /// All that the picture of somebody depends on.
+    /// All that the picture of a body depends on, with the chair. What is on the desk has a key of its own.
     fn person_key(&self, w: &Worker, seed: u64) -> u64 {
         let (x, y) = (w.x, w.y);
         // The ball is a part of who plays at the left, or alone.
         let game = self.game(w).map(|(game, side)| (side, if game.busy() { self.steps } else { 0 }));
         let key = (
             (self.plans, seed, w.spot, w.view, x.to_bits(), y.to_bits(), w.shirt),
-            (&w.person.state, w.papers, self.second(seed), game, w.path.is_empty()),
+            (&w.person.state, game, w.path.is_empty()),
             (w.look.stir.bits(), w.upright.to_bits(), w.busy.0, [0, 1].map(|n| w.help(n).to_bits())),
         );
-        let team: u64 = team(w).iter().fold(0, |all, f| all.rotate_left(5) ^ self.colour(&f.intern.account) as u64);
-        draw::key(format_args!("{key:?} {team}"))
+        draw::key(format_args!("{key:?}"))
     }
 
     fn paint_whole_person(&self, c: &mut Canvas, w: &Worker, seed: u64) {
         let (x, y) = (w.x, w.y);
-        // Who is behind a desk: the desk stays in front of the person.
-        let near = |i: &i32| {
-            let (dx, dy) = self.plan.desk(*i);
-            self.plan.faces(*i) == 0 && (dx - x as i32).abs() < 38 && y as i32 == dy - 12
-        };
-        let desk = (0..self.plan.desks()).find(near).map_or((0, 0, 0, 0), |i| room::front(self.plan.desk(i)));
-        let works = w.works();
         // Who stands in front of the desk is also in front of what lies on it.
         let before = w.calls() && w.view == 1;
         if before {
             self.paint_things(c, w, seed);
         }
-        c.behind(desk, |c| {
-            c.in_soft_light(|c| if works { self.paint_worker(c, w) } else { self.paint_guest(c, w, seed) });
+        c.same(format_args!("person {}", self.person_key(w, seed)), |c| {
+            // Who is behind a desk: the desk stays in front of the person.
+            let near = |i: &i32| {
+                let (dx, dy) = self.plan.desk(*i);
+                self.plan.faces(*i) == 0 && (dx - x as i32).abs() < 38 && y as i32 == dy - 12
+            };
+            let desk = (0..self.plan.desks()).find(near).map_or((0, 0, 0, 0), |i| room::front(self.plan.desk(i)));
+            c.behind(desk, |c| {
+                c.in_soft_light(|c| if w.works() { self.paint_worker(c, w) } else { self.paint_guest(c, w, seed) });
+            });
         });
-        if works && !before {
+        if w.works() && !before {
             self.paint_things(c, w, seed);
         }
     }
@@ -1924,34 +1924,43 @@ impl Office {
         let sips = act.is_some() && w.busy.0 == Arm::Mug;
         let team: Vec<Rgb> = team(w).iter().map(|f| tone(self.colour(&f.intern.account))).collect();
         let shirt = w.look.shirt;
-        let now = self.second(seed);
-        room::light_up(c, (x, y), w.view, act, shirt, |g| match act {
-            Some(act) => screen::paint(g, act, now, seed, shirt, &team),
-            None => screen::alarm(g),
-        });
-        let (toy, desk) = (
-            [(-19.0, -3.4), (-21.0, -26.0), (34.0, -23.0), (-34.0, -23.0)][w.view as usize],
-            Style::Studio.pile(w.view),
+        // Only a screen that you see changes with the time.
+        let now = if act.is_some() && w.view != 0 { self.second(seed) } else { 0 };
+        let key = (
+            (seed, w.view, x.to_bits(), y.to_bits(), shirt, w.papers),
+            (act, now, sips, &team, [0, 1].map(|n| w.help(n).to_bits())),
         );
-        // Not at the elbow of the first intern.
-        let side = 15.0 - 2.0 * w.help(0);
-        let (mx, my) = [(11.4, -2.0), (13.0, -24.6), (side, -17.0), (-side, -17.0)][w.view as usize];
-        c.in_own_colour(|c| {
-            // An intern needs the place of the toy.
-            let (tx, ty) = (x + toy.0, y + toy.1);
-            let free = 1.0 - w.help(if w.view == 1 { 0 } else { 1 });
-            if free > 0.0 {
-                c.fade((tx as i32 - 9, ty as i32 - 18, 18, 22), free, |c| props::toy(&mut Pen::new(c, tx, ty), seed));
-            }
-            for n in 0..w.papers.min(9) {
-                let (px, py) = (x + (desk.0 + n * 5 % 3) as f32 - 4.0, y + desk.1 as f32 - 1.0 - n as f32 * 0.8);
-                let sheet = [(px, py), (px + 1.6, py - 3.0), (px + 9.0, py - 3.0), (px + 8.2, py)];
-                c.fill(&Shape::poly(&sheet), Paint::Down(py - 3.0, 0xFFC9C7BC, py, 0xFFE2E0D6));
-                c.fill(&Shape::rect(px, py, 8.2, 0.4), 0xFF8E8D86);
-            }
-            if !sips {
-                people::mug(&mut Pen::new(c, x + mx, y + my), 0.0, 0.0, shirt);
-            }
+        c.same(format_args!("things {key:?}"), |c| {
+            room::light_up(c, (x, y), w.view, act, shirt, |g| match act {
+                Some(act) => screen::paint(g, act, now, seed, shirt, &team),
+                None => screen::alarm(g),
+            });
+            let (toy, desk) = (
+                [(-19.0, -3.4), (-21.0, -26.0), (34.0, -23.0), (-34.0, -23.0)][w.view as usize],
+                Style::Studio.pile(w.view),
+            );
+            // Not at the elbow of the first intern.
+            let side = 15.0 - 2.0 * w.help(0);
+            let (mx, my) = [(11.4, -2.0), (13.0, -24.6), (side, -17.0), (-side, -17.0)][w.view as usize];
+            c.in_own_colour(|c| {
+                // An intern needs the place of the toy.
+                let (tx, ty) = (x + toy.0, y + toy.1);
+                let free = 1.0 - w.help(if w.view == 1 { 0 } else { 1 });
+                if free > 0.0 {
+                    c.fade((tx as i32 - 9, ty as i32 - 18, 18, 22), free, |c| {
+                        props::toy(&mut Pen::new(c, tx, ty), seed)
+                    });
+                }
+                for n in 0..w.papers.min(9) {
+                    let (px, py) = (x + (desk.0 + n * 5 % 3) as f32 - 4.0, y + desk.1 as f32 - 1.0 - n as f32 * 0.8);
+                    let sheet = [(px, py), (px + 1.6, py - 3.0), (px + 9.0, py - 3.0), (px + 8.2, py)];
+                    c.fill(&Shape::poly(&sheet), Paint::Down(py - 3.0, 0xFFC9C7BC, py, 0xFFE2E0D6));
+                    c.fill(&Shape::rect(px, py, 8.2, 0.4), 0xFF8E8D86);
+                }
+                if !sips {
+                    people::mug(&mut Pen::new(c, x + mx, y + my), 0.0, 0.0, shirt);
+                }
+            });
         });
     }
 

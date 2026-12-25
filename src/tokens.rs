@@ -211,7 +211,9 @@ fn total(count: &Count, db: &Connection, now: i64) -> Result<Tokens> {
                 + coalesce(json_extract(p.payload_json, '$.turnTokenUsage.otherUsage.outputTokens'), 0)
          FROM orchestration_v2_projection_threads t
          CROSS JOIN orchestration_v2_projection_provider_turns p ON p.thread_id = t.thread_id
-         WHERE t.updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'unixepoch')
+         -- An index has this time, but not the rest. So this does not read all threads.
+         WHERE t.rowid IN (SELECT rowid FROM orchestration_v2_projection_threads
+             WHERE updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'unixepoch'))
            AND p.completed_at > strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'unixepoch')
            -- T3 Code counts these in files of their own, at other moments. Cursor is in the count already.
            AND coalesce(json_extract(p.payload_json, '$.nativeTurnRef.driver'), '')

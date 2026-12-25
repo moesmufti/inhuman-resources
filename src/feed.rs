@@ -214,6 +214,7 @@ pub struct Source {
     counter: Counter,
     /// When the last routine started. T3 Code deletes a routine for one time when it is done.
     routine: i64,
+    known: Known,
     stamps: ([Stamp; 2], far::Stamp),
     read_at: Option<Instant>,
 }
@@ -226,6 +227,7 @@ impl Source {
             far: Far::new(home),
             counter: Counter::new(home),
             routine: 0,
+            known: Known::default(),
             stamps: Default::default(),
             read_at: None,
         }
@@ -245,18 +247,23 @@ impl Source {
         self.counter.look(crate::unix_now());
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(&self.state, flags)?;
-        // As a statement: the call for this needs a newer SQLite than the other calls.
-        db.execute_batch("PRAGMA busy_timeout = 250")?;
-        let mut snapshot = read(&db)?;
+        // As a statement: the call for this needs a newer SQLite than the other calls. Few pages count two
+        // times, so a small cache is enough: to use its memory again costs less than to get more of it.
+        db.execute_batch("PRAGMA busy_timeout = 250; PRAGMA cache_size = 50")?;
+        let now = crate::unix_now();
+        if !(self.known.at..self.known.at + 30).contains(&now) {
+            self.known = Known { at: now, ..Known::default() };
+        }
+        let mut snapshot = read(&db, &mut self.known)?;
         snapshot.people.iter_mut().for_each(|p| p.machine = self.far.here.clone());
         // Settings that it cannot read cost the names and the colours, not the office.
         let settings = std::fs::read_to_string(&self.settings).unwrap_or_default();
         snapshot.accounts = accounts(&db, &settings).unwrap_or_default();
         // These two only light a window and move a bird: without them the office goes on.
-        snapshot.asleep = asleep(&db, &snapshot.people).unwrap_or(0);
+        snapshot.asleep = asleep(&db, &snapshot.people, &mut self.known).unwrap_or(0);
         self.routine = self.routine.max(routine(&db).unwrap_or(0));
         snapshot.routine = self.routine;
-        let (people, accounts, limits, asleep) = self.far.read();
+        let (people, accounts, limits, asleep) = self.far.read(&stamps.1);
         snapshot.asleep += asleep;
         snapshot.limits = limits;
         snapshot.people.extend(people);
@@ -268,7 +275,27 @@ impl Source {
     }
 }
 
-fn read(db: &Connection) -> Result<Snapshot> {
+/// What the last look at all threads found. T3 Code gives a thread a new time with each change of it or
+/// of its subagents. So for half a minute it is enough to look at these, and at the threads that
+/// changed in the last two minutes. Lists in JSON; none asks for a look at all.
+#[derive(Default)]
+struct Known {
+    /// In Unix seconds, because the other clock stops while the Mac sleeps.
+    at: i64,
+    /// The subagents that did not end.
+    interns: Option<String>,
+    /// The threads that you snoozed.
+    asleep: Option<String>,
+}
+
+const CHANGED: &str = "t.deleted_at IS NULL AND t.archived_at IS NULL
+    AND t.updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 minutes')";
+
+fn list<'a>(ids: impl Iterator<Item = &'a String>) -> String {
+    format!("[{}]", ids.map(|id| format!("{id:?}")).collect::<Vec<_>>().join(","))
+}
+
+fn read(db: &Connection, known: &mut Known) -> Result<Snapshot> {
     // One transaction, so that all queries see the same moment.
     let db = db.unchecked_transaction()?;
     // Threads with a question for you: a question, a card for a secret, a card to link something.
@@ -338,6 +365,16 @@ fn read(db: &Connection) -> Result<Snapshot> {
         parent: String,
         intern: Intern,
     }
+    let live = match known.interns {
+        Some(_) => "SELECT rowid FROM orchestration_v2_projection_subagents
+                    WHERE subagent_id IN (SELECT value FROM json_each(?1))"
+            .into(),
+        // Most of them are completed: the first check is only faster. And ?1 has to be there.
+        None => format!(
+            "SELECT rowid FROM orchestration_v2_projection_subagents
+             WHERE status <> 'completed' AND status NOT IN {ENDED} AND ?1 IS NULL"
+        ),
+    };
     let rows: Vec<Row> = db
         .prepare(&format!(
             "SELECT subagent_id, thread_id, child_thread_id, substr(json_extract(payload_json, '$.title'), 1, {TITLE}),
@@ -345,17 +382,15 @@ fn read(db: &Connection) -> Result<Snapshot> {
                         coalesce(unixepoch(started_at), 0)
                  FROM orchestration_v2_projection_subagents
                  -- The same as: not ended, or changed in the last 20 seconds. But without a look at all rows.
-                 WHERE rowid IN (
-                   SELECT rowid FROM orchestration_v2_projection_subagents WHERE status NOT IN {ENDED}
+                 WHERE rowid IN ({live}
                    UNION ALL SELECT s.rowid FROM orchestration_v2_projection_threads t
                      JOIN orchestration_v2_projection_subagents s
                        ON s.thread_id = t.thread_id OR s.child_thread_id = t.thread_id
-                     WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-                       AND t.updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{LINGER}')
-                       AND s.updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-20 seconds'))
+                     WHERE {CHANGED})
+                   AND (status NOT IN {ENDED} OR updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-20 seconds'))
                  ORDER BY started_at, subagent_id"
         ))?
-        .query_map([], |r| {
+        .query_map([&known.interns], |r| {
             let status: String = r.get(5)?;
             let ended = match status.as_str() {
                 "completed" => Some(true),
@@ -379,6 +414,7 @@ fn read(db: &Connection) -> Result<Snapshot> {
             })
         })?
         .collect::<Result<_>>()?;
+    known.interns = Some(list(rows.iter().filter(|r| r.intern.ended.is_none()).map(|r| &r.intern.id)));
     let mut above = db.prepare(
         "SELECT json_extract(payload_json, '$.lineage.parentThreadId') FROM orchestration_v2_projection_threads
              WHERE thread_id = ? AND json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'",
@@ -422,7 +458,9 @@ fn read(db: &Connection) -> Result<Snapshot> {
                  UNION ALL SELECT thread_id FROM jobs
                  UNION ALL SELECT thread_id FROM orchestration_v2_projection_threads
                    WHERE deleted_at IS NULL AND archived_at IS NULL
-                     AND updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{LINGER}'))
+                     AND updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{LINGER}')
+                     -- Both are in the index, so this does not read the many threads that do not count.
+                     AND {} IS NULL AND coalesce({}, '') <> 'subagent')
              )
              SELECT t.thread_id, substr(t.title, 1, {TITLE}), coalesce(t.provider_instance_id, t.default_provider),
                     coalesce(r.status, ''), coalesce(r.status IN {LIVE}, 0), coalesce(unixepoch(r.completed_at), 0),
@@ -447,11 +485,13 @@ fn read(db: &Connection) -> Result<Snapshot> {
                WHERE x.thread_id = t.thread_id AND {LAST})
              WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
                AND coalesce(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
-             ORDER BY t.created_at, t.thread_id"
+             ORDER BY t.created_at, t.thread_id",
+            indexed("settledAt"),
+            indexed("lineage.relationshipToParent")
         ))?;
-    let wanted = interns.keys().chain(asks.keys()).map(|id| format!("{id:?}")).collect::<Vec<_>>().join(",");
+    let wanted = list(interns.keys().chain(asks.keys()));
     let mut people = vec![];
-    let mut found = threads.query([format!("[{wanted}]")])?;
+    let mut found = threads.query([wanted])?;
     while let Some(r) = found.next()? {
         let id: String = r.get(0)?;
         let interns = interns.remove(&id).unwrap_or_default();
@@ -473,24 +513,37 @@ fn read(db: &Connection) -> Result<Snapshot> {
     Ok(Snapshot { people, ..Default::default() })
 }
 
+/// A part of the payload of a thread, in the form that the index of T3 Code has.
+fn indexed(path: &str) -> String {
+    format!("CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.{path}') END")
+}
+
 /// How many threads you snoozed, without the ones that are in the office again. The conditions have
 /// the form of an index of T3 Code that holds all of them, so this reads only the threads that you
 /// snoozed. As in `read`, a failure after that wakes a thread.
-fn asleep(db: &Connection, people: &[Person]) -> Result<usize> {
-    let of = |path: &str| format!("CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.{path}') END");
+fn asleep(db: &Connection, people: &[Person], known: &mut Known) -> Result<usize> {
+    let snoozed = format!("{} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", indexed("snoozedUntil"));
+    let among = match known.asleep {
+        Some(_) => format!(
+            "thread_id IN (SELECT value FROM json_each(?1)
+               UNION ALL SELECT thread_id FROM orchestration_v2_projection_threads t WHERE {CHANGED} AND {snoozed})"
+        ),
+        None => "?1 IS NULL".into(),
+    };
     let mut threads = db.prepare(&format!(
-        "SELECT thread_id FROM orchestration_v2_projection_threads t
-         WHERE deleted_at IS NULL AND archived_at IS NULL
-           AND {} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND {} IS NULL AND coalesce({}, '') <> 'subagent'
+        "SELECT thread_id, {} IS NULL AND coalesce({}, '') <> 'subagent'
            AND NOT coalesce((
              SELECT x.status = 'failed' AND x.completed_at > coalesce(json_extract(t.payload_json, '$.snoozedAt'), '')
-             FROM orchestration_v2_projection_runs x WHERE x.thread_id = t.thread_id AND {LAST}), 0)",
-        of("snoozedUntil"),
-        of("settledAt"),
-        of("lineage.relationshipToParent")
+             FROM orchestration_v2_projection_runs x WHERE x.thread_id = t.thread_id AND {LAST}), 0)
+         FROM orchestration_v2_projection_threads t
+         WHERE {among} AND deleted_at IS NULL AND archived_at IS NULL AND {snoozed}",
+        indexed("settledAt"),
+        indexed("lineage.relationshipToParent")
     ))?;
-    let ids = threads.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>>>()?;
-    Ok(ids.iter().filter(|id| people.iter().all(|p| p.id != **id)).count())
+    let found = threads.query_map([known.asleep.take()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?;
+    let found = found.collect::<Result<Vec<_>>>()?;
+    known.asleep = Some(list(found.iter().map(|f| &f.0)));
+    Ok(found.iter().filter(|(id, asleep)| *asleep && people.iter().all(|p| p.id != *id)).count())
 }
 
 /// When the last routine started. T3 Code has some tens of them at most.
@@ -700,7 +753,7 @@ mod tests {
         }
 
         fn person(&self, id: &str) -> Option<Person> {
-            read(&self.0).unwrap().people.into_iter().find(|p| p.id == id)
+            read(&self.0, &mut Known::default()).unwrap().people.into_iter().find(|p| p.id == id)
         }
 
         fn state(&self, id: &str) -> Option<State> {
@@ -795,7 +848,47 @@ mod tests {
         let long = format!(r#"{{"snoozedAt":"{}","snoozedUntil":"2999-01-01T00:00:00.000Z"}}"#, d.time("-9 hours"));
         d.thread("failed long ago", "failed", "-5 hours", &long);
         assert_eq!(d.state("failed long ago"), None);
-        assert_eq!(super::asleep(&d.0, &read(&d.0).unwrap().people), Ok(3));
+        assert_eq!(
+            super::asleep(&d.0, &read(&d.0, &mut Known::default()).unwrap().people, &mut Known::default()),
+            Ok(3)
+        );
+    }
+
+    #[test]
+    fn a_short_look_finds_the_same_as_a_look_at_all() {
+        let d = Desk::new();
+        let mut known = Known::default();
+        let mut look = |what: &str| {
+            let [short, all] = [&mut known, &mut Known::default()].map(|known| {
+                let snapshot = read(&d.0, known).unwrap();
+                (super::asleep(&d.0, &snapshot.people, known).unwrap(), snapshot.people)
+            });
+            assert_eq!(short, all, "{what}");
+            (short.0, short.1.iter().flat_map(|p| &p.interns).count())
+        };
+        let nap = r#"{"snoozedAt":"2026-12-07T00:00:00.000Z","snoozedUntil":"2999-01-01T00:00:00.000Z"}"#;
+        let set = |thread: &str, what: &str| {
+            let sql =
+                format!("UPDATE orchestration_v2_projection_threads SET {what}, updated_at = ?2 WHERE thread_id = ?1");
+            d.0.execute(&sql, [thread, &d.time("-0 seconds")]).unwrap();
+        };
+        d.thread("boss", "completed", "-3 hours", "{}");
+        d.intern("quiet", "boss", "root", "running", "-1 hours");
+        d.thread("home", "completed", "-9 hours", nap);
+        assert_eq!(look("the first look"), (1, 1));
+        assert_eq!(look("no change"), (1, 1));
+        d.intern("new", "boss", "root", "running", "-1 seconds");
+        d.thread("later", "completed", "-9 hours", "{}");
+        set("later", &format!("payload_json = '{nap}'"));
+        assert_eq!(look("one more of both"), (2, 2));
+        d.0.execute(
+            "UPDATE orchestration_v2_projection_subagents SET status = 'completed' WHERE subagent_id = 'quiet'",
+            [],
+        )
+        .unwrap();
+        set("home", "payload_json = '{}'");
+        set("later", "archived_at = 'x'");
+        assert_eq!(look("back to one"), (0, 1));
     }
 
     #[test]

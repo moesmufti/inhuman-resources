@@ -10,13 +10,14 @@
 //! its Usage page got from each machine: the tokens of each day.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 use rusqlite::{Connection, Result};
 
@@ -43,13 +44,17 @@ pub struct Far {
     /// The id that T3 Code gave this Mac. Its own threads come from the state file.
     pub here: String,
     stamp: Stamp,
+    /// The files of the store, and the time of its folder: that changes when a file comes or goes.
+    names: (Option<SystemTime>, Vec<OsString>),
     /// A table never changes, so one look at each is enough.
     tables: HashMap<OsString, Vec<Record>>,
     logs: HashMap<OsString, Log>,
     /// The text of the documents, by their key and the places of their records in the order of the writes.
     texts: HashMap<(Vec<u8>, u64, u64), Rc<str>>,
-    /// The documents of now, with what they say, and since when.
-    documents: Vec<(Document, Instant, Rc<Page>)>,
+    /// It could read all documents: if not, it tries again after each write of the app.
+    complete: bool,
+    /// The documents of now, with what they say.
+    documents: Vec<(Document, Rc<Page>)>,
     /// The usage overviews that count, by their key and their place in the order of the writes.
     overviews: HashMap<(Vec<u8>, u64), Overview>,
     /// The tokens of the linked machines.
@@ -67,20 +72,21 @@ struct Log {
 }
 
 impl Log {
-    /// Read what is new.
-    fn read(&mut self, file: &Path) -> std::io::Result<()> {
+    /// Read what is new. Says if one of the records counts.
+    fn read(&mut self, file: &Path) -> std::io::Result<bool> {
         let (mut bytes, mut found) = (vec![], vec![]);
         let mut file = File::open(file)?;
         file.seek(SeekFrom::Start(self.done))?;
         file.read_to_end(&mut bytes)?;
         self.done = records_of_log(&bytes, self.done, |key, at, value| keep(&mut found, key, at, value));
+        let news = !found.is_empty();
         for (key, at, value) in found {
             let old = self.records.entry(key).or_default();
             if old.0 <= at {
                 *old = (at, value);
             }
         }
-        Ok(())
+        Ok(news)
     }
 }
 
@@ -99,82 +105,97 @@ impl Far {
     }
 
     fn at(app: PathBuf, here: &str) -> Self {
-        let (stamp, tables, logs, texts, documents) = Default::default();
+        let (stamp, names, tables, logs, texts, complete, documents) = Default::default();
         let (here, overviews, spent, seen) = (here.into(), HashMap::new(), vec![], Seen::default());
-        Self { app, here, stamp, tables, logs, texts, documents, overviews, spent, seen }
+        Self { app, here, stamp, names, tables, logs, texts, complete, documents, overviews, spent, seen }
     }
 
     fn store(&self) -> PathBuf {
         self.app.join("IndexedDB/t3code_app_0.indexeddb.leveldb")
     }
 
-    pub fn stamp(&self) -> Stamp {
-        let files = std::fs::read_dir(self.store()).ok().filter(|_| !self.here.is_empty());
-        let stamp = files.into_iter().flatten().flatten().filter_map(|f| {
-            let known = Path::new(&f.file_name()).extension().is_some_and(|e| e == "ldb" || e == "log");
-            let about = f.metadata().ok().filter(|_| known)?;
-            Some((f.file_name(), about.len(), about.modified().ok()))
-        });
-        let mut stamp: Stamp = stamp.collect();
-        stamp.sort();
-        stamp
+    pub fn stamp(&mut self) -> Stamp {
+        let store = self.store();
+        let time = std::fs::metadata(&store).and_then(|m| m.modified()).ok();
+        // To open a folder costs more than to ask about each file in it.
+        if time.is_none() || time != self.names.0 {
+            let files = std::fs::read_dir(&store).ok().filter(|_| !self.here.is_empty());
+            let names = files.into_iter().flatten().flatten().map(|f| f.file_name());
+            let known = |name: &OsString| Path::new(name).extension().is_some_and(|e| e == "ldb" || e == "log");
+            self.names = (time, names.filter(known).collect());
+            self.names.1.sort();
+        }
+        let about = |name: &OsString| {
+            let about = std::fs::metadata(store.join(name)).ok()?;
+            Some((name.clone(), about.len(), about.modified().ok()))
+        };
+        self.names.1.iter().filter_map(about).collect()
     }
 
     /// The people and accounts of the linked machines, and limits for all machines.
     /// None of them when the T3 Code app does not run: its copy is old then. But the tokens that
-    /// somebody spent stay spent.
-    pub fn read(&mut self) -> Seen {
-        let seen = self.look();
+    /// somebody spent stay spent. `stamp` is the one of this moment.
+    pub fn read(&mut self, stamp: &Stamp) -> Seen {
+        let seen = self.look(stamp);
         if runs(&self.app) { seen } else { Seen::default() }
     }
 
-    fn look(&mut self) -> Seen {
-        let stamp = self.stamp();
-        let mut documents: Vec<Document> = self.documents.iter().map(|d| d.0.clone()).collect();
-        if stamp != self.stamp {
-            documents = self.load(&stamp);
-            self.stamp = stamp;
+    fn look(&mut self, stamp: &Stamp) -> Seen {
+        let mut documents = None;
+        if *stamp != self.stamp {
+            documents = self.load(stamp);
+            self.stamp.clone_from(stamp);
         }
+        let documents = documents.unwrap_or_else(|| self.documents.iter().map(|d| d.0.clone()).collect::<Vec<_>>());
         // Most writes of the app are about one document, or about something else. But time alone changes
         // what a document says too.
+        let now = crate::unix_now();
         let same = |a: &Document, b: &Document| a.0 == b.0 && (Rc::ptr_eq(&a.1, &b.1) || a.1 == b.1);
         let known = |d: &Document| {
             let old = self.documents.iter().find(|old| same(&old.0, d));
-            old.filter(|old| old.1.elapsed() < Duration::from_secs(30)).cloned()
+            old.filter(|old| old.1.until > now).cloned()
         };
         let known: Vec<_> = documents.iter().map(known).collect();
         if known.iter().any(Option::is_none) || documents.len() != self.documents.len() {
             let news = documents.iter().zip(&known).filter(|(_, known)| known.is_none()).map(|(d, _)| d);
             // One that it cannot read costs all of them.
             let mut pages = pages(news, &self.here).unwrap_or_default().into_iter();
-            let page =
-                |(d, known): (Document, Option<_>)| known.or_else(|| Some((d, Instant::now(), Rc::new(pages.next()?))));
+            let page = |(d, known): (Document, Option<_>)| known.or_else(|| Some((d, Rc::new(pages.next()?))));
             let all: Option<Vec<_>> = documents.into_iter().zip(known).map(page).collect();
+            self.complete &= all.is_some();
             self.documents = all.unwrap_or_default();
-            self.seen = together(self.documents.iter().map(|d| (&d.0.0[..], &*d.2)), &self.here);
+            self.seen = together(self.documents.iter().map(|d| (&d.0.0[..], &*d.1)), &self.here);
         }
         self.seen.clone()
     }
 
-    /// The newest documents for each machine.
-    fn load(&mut self, stamp: &Stamp) -> Vec<Document> {
+    /// The newest documents for each machine, or none when they are the same as before: the app writes
+    /// much that is not about people or tokens.
+    fn load(&mut self, stamp: &Stamp) -> Option<Vec<Document>> {
         let store = self.store();
         let (mut tables, mut logs) = (std::mem::take(&mut self.tables), std::mem::take(&mut self.logs));
+        let count = tables.len() + logs.len();
         tables.retain(|name, _| stamp.iter().any(|s| s.0 == *name));
         logs.retain(|name, _| stamp.iter().any(|s| s.0 == *name));
+        let mut news = !self.complete || tables.len() + logs.len() < count;
         // From a table that is not complete yet: the next time it looks there again.
         let mut fresh = vec![];
         for (name, ..) in stamp {
             let file = store.join(name);
             if file.extension().is_some_and(|e| e == "log") {
-                _ = logs.entry(name.clone()).or_default().read(&file);
+                news |= logs.entry(name.clone()).or_default().read(&file).unwrap_or(true);
             } else if !tables.contains_key(name) {
+                news = true;
                 let (bytes, mut found) = (std::fs::read(file).unwrap_or_default(), vec![]);
                 match table(&bytes, |key, at, value| keep(&mut found, key, at, value)) {
                     Some(()) => _ = tables.insert(name.clone(), found),
                     None => fresh.extend(found),
                 }
             }
+        }
+        if !news {
+            (self.tables, self.logs) = (tables, logs);
+            return None;
         }
         let mut newest = Newest::new();
         let old = tables.values().flatten().chain(&fresh).map(|(key, at, value)| (key, at, value));
@@ -183,6 +204,7 @@ impl Far {
                 newest.insert(key, (*at, value.as_deref()));
             }
         }
+        self.complete = true;
         self.count(&newest);
         let mut texts = std::mem::take(&mut self.texts);
         let mut documents = vec![];
@@ -194,14 +216,17 @@ impl Far {
             };
             let id = (key.to_vec(), at, newest.get(&files_of(key)[..]).map_or(0, |f| f.0));
             let read = || self.document(key, value, &newest).map(Rc::from);
-            if let Some(text) = texts.remove(&id).or_else(read) {
-                self.texts.insert(id, text.clone());
-                documents.push((machine, text));
+            match texts.remove(&id).or_else(read) {
+                Some(text) => {
+                    self.texts.insert(id, text.clone());
+                    documents.push((machine, text));
+                }
+                None => self.complete = false,
             }
         }
         (self.tables, self.logs) = (tables, logs);
         documents.sort();
-        documents
+        Some(documents)
     }
 
     /// Add up the usage overviews, as the Usage page does. The app keeps one for each period that
@@ -229,8 +254,16 @@ impl Far {
                 continue;
             }
             let id = (key.to_vec(), at);
-            let read = || overview(&self.document(key, value, newest)?).ok();
-            let Some(mut overview) = old.remove(&id).or_else(read) else { continue };
+            // One that is not there yet: look again. But one that says something else stays as it is.
+            let mut complete = true;
+            let read = || {
+                let text = self.document(key, value, newest);
+                complete = text.is_some();
+                overview(&text?).ok()
+            };
+            let found = old.remove(&id).or_else(read);
+            self.complete &= complete;
+            let Some(mut overview) = found else { continue };
             if here {
                 overview.days = vec![];
             }
@@ -588,18 +621,21 @@ fn ended(status: &str) -> bool {
 // A provider can go quiet between checks. Stop showing the old reading after two hours or
 // at its reset, whichever comes first. A missing window says nothing about the amount left.
 const LIMITS: &str =
-    "SELECT json_extract(p.value, '$.instanceId'), json_extract(w.value, '$.kind'),
+    "WITH p AS MATERIALIZED (SELECT type, value FROM json_each(?1, '$.config.providers'))
+     SELECT json_extract(p.value, '$.instanceId'), json_extract(w.value, '$.kind'),
             json_extract(w.value, '$.id'), json_extract(w.value, '$.label'),
             json_extract(w.value, '$.usedPercent'), unixepoch(json_extract(w.value, '$.resetsAt')),
             json_extract(w.value, '$.windowDurationMins'),
             unixepoch(json_extract(p.value, '$.usageLimits.checkedAt')),
             json_extract(p.value, '$.driver') || char(0) || lower(json_extract(p.value, '$.auth.email'))
-              || char(0) || coalesce(json_extract(p.value, '$.auth.workspaceId'), '')
-     FROM json_each(?1, '$.config.providers') p
-     CROSS JOIN json_each(p.value, '$.usageLimits.windows') w
+              || char(0) || coalesce(json_extract(p.value, '$.auth.workspaceId'), ''),
+            -- In how many seconds it is a reading, it is too old, and it resets.
+            unixepoch(json_extract(p.value, '$.usageLimits.checkedAt')) - unixepoch('now', '+1 minute'),
+            unixepoch(json_extract(p.value, '$.usageLimits.checkedAt')) - unixepoch('now', '-2 hours'),
+            unixepoch(json_extract(w.value, '$.resetsAt')) - unixepoch()
+     FROM p CROSS JOIN json_each(p.value, '$.usageLimits.windows') w
      WHERE p.type = 'object' AND json_extract(p.value, '$.enabled') = 1
-       AND unixepoch(json_extract(p.value, '$.usageLimits.checkedAt'))
-           BETWEEN unixepoch('now', '-2 hours') AND unixepoch('now', '+1 minute')
+       AND unixepoch(json_extract(p.value, '$.usageLimits.checkedAt')) >= unixepoch('now', '-2 hours')
        AND w.type = 'object' AND json_type(w.value, '$.usedPercent') IN ('integer', 'real')
        AND json_extract(w.value, '$.usedPercent') BETWEEN 0 AND 100
        AND (json_extract(w.value, '$.resetsAt') IS NULL OR unixepoch(json_extract(w.value, '$.resetsAt')) > unixepoch())";
@@ -634,6 +670,8 @@ fn once(mut readings: Vec<Reading>) -> Vec<Limit> {
 /// What one document says about its machine.
 #[derive(Default)]
 struct Page {
+    /// Until this moment the same text says the same, in Unix seconds.
+    until: i64,
     limits: Vec<(Limit, i64, Option<String>)>,
     accounts: Vec<Account>,
     /// The accounts of its threads: the settings can miss one.
@@ -671,8 +709,10 @@ fn together<'a>(pages: impl Iterator<Item = (&'a str, &'a Page)>, here: &str) ->
 
 fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Result<Vec<Page>> {
     let db = Connection::open_in_memory()?;
+    // MATERIALIZED: without it, SQLite writes the text of a thread again for each part of it.
     let mut threads = db.prepare(&format!(
-        "SELECT json_extract(t.value, '$.id'), substr(json_extract(t.value, '$.title'), 1, {TITLE}),
+        "WITH t AS MATERIALIZED (SELECT value FROM json_each(?1, '$.snapshot.threads'))
+         SELECT json_extract(t.value, '$.id'), substr(json_extract(t.value, '$.title'), 1, {TITLE}),
                 json_extract(t.value, '$.providerInstanceId'),
                 -- An intern that the provider started has no run, so its status stays idle.
                 coalesce(json_extract(t.value, '$.activityRunStatus'), json_extract(t.value, '$.status')),
@@ -705,21 +745,33 @@ fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Resul
                   AND NOT coalesce(json_extract(t.value, '$.pendingRuntimeRequest.createdAt')
                     > coalesce(json_extract(t.value, '$.snoozedAt'), ''), 0)
                   AND NOT coalesce(json_extract(t.value, '$.status') = 'failed' AND json_extract(t.value, '$.latestRunCompletedAt')
-                    > coalesce(json_extract(t.value, '$.snoozedAt'), ''), 0)
-         FROM json_each(?1, '$.snapshot.threads') t
-         WHERE json_extract(t.value, '$.archivedAt') IS NULL AND json_extract(t.value, '$.deletedAt') IS NULL
+                    > coalesce(json_extract(t.value, '$.snoozedAt'), ''), 0),
+                -- In how many seconds time alone changes one of these.
+                unixepoch(json_extract(t.value, '$.latestRunCompletedAt')) - unixepoch('now', '{LINGER}'),
+                unixepoch(json_extract(t.value, '$.limitRecovery.resetAt')) - unixepoch(),
+                unixepoch(json_extract(t.value, '$.snoozedUntil')) - unixepoch()
+         FROM t WHERE json_extract(t.value, '$.archivedAt') IS NULL AND json_extract(t.value, '$.deletedAt') IS NULL
          ORDER BY json_extract(t.value, '$.createdAt'), 1"
     ))?;
     let mut settings = db.prepare(
-        "SELECT json_extract(value, '$.instanceId'),
+        "WITH p AS MATERIALIZED (SELECT value FROM json_each(?1, '$.config.providers'))
+         SELECT json_extract(value, '$.instanceId'),
                 coalesce(json_extract(value, '$.displayName'), json_extract(value, '$.driver'), ''),
                 json_extract(value, '$.accentColor'), coalesce(json_extract(?1, '$.config.environment.label'), '')
-         FROM json_each(?1, '$.config.providers')",
+         FROM p",
     )?;
     let mut usage = db.prepare(LIMITS)?;
+    // The first of these moments counts, and one hour at most: the Mac can go to another time zone.
+    let now = crate::unix_now();
+    let sooner = |until: &Cell<i64>, r: &rusqlite::Row, column| -> Result<bool> {
+        let left = r.get::<_, Option<i64>>(column)?.filter(|&left| left >= 0);
+        until.set(until.get().min(now + left.unwrap_or(3600)));
+        Ok(left.is_some_and(|left| left > 0))
+    };
     let mut pages = vec![];
     for (machine, text) in documents {
-        let mut page = Page::default();
+        let until = Cell::new(now + 3600);
+        let mut page = Page { until: until.get(), ..Page::default() };
         if !db.query_row("SELECT json_valid(?1)", [text], |r| r.get::<_, bool>(0))? {
             pages.push(page);
             continue;
@@ -727,6 +779,12 @@ fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Resul
         // The id of the machine goes in front: two machines can have an account with the same id.
         let account = |id: String| if machine == here { id } else { format!("{machine}/{id}") };
         let readings = usage.query_map([text], |r| {
+            let early = sooner(&until, r, 9)?;
+            sooner(&until, r, 10)?;
+            sooner(&until, r, 11)?;
+            if early {
+                return Ok(None);
+            }
             let (kind, id, label): (String, String, String) = (r.get(1)?, r.get(2)?, r.get(3)?);
             // Codex can call a weekly window "primary". Claude has multiple weekly windows.
             let minutes = r.get::<_, i64>(6).ok();
@@ -743,6 +801,7 @@ fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Resul
         })?;
         // A malformed usage window must not hide the rest of the office.
         page.limits = readings.filter_map(Result::ok).flatten().collect();
+        page.until = until.get();
         if machine == here {
             pages.push(page);
             continue; // feed reads the local people and accounts.
@@ -757,6 +816,9 @@ fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Resul
         })?;
         page.accounts = found.collect::<Result<_>>()?;
         let rows = threads.query_map([text], |r| {
+            for column in 18..21 {
+                sooner(&until, r, column)?;
+            }
             let (status, intern) = (r.get::<_, Option<String>>(3)?.unwrap_or_default(), r.get(4)?);
             // As on this Mac: the question of an intern that is done needs no answer.
             let asked = r.get::<_, Option<i64>>(6)?.filter(|_| !(intern && ended(&status)));
@@ -787,6 +849,7 @@ fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Resul
             })
         })?;
         let rows = rows.collect::<Result<Vec<_>>>()?;
+        page.until = until.get();
         for row in &rows {
             if !page.used.contains(&row.account) {
                 page.used.push(row.account.clone());
@@ -859,6 +922,11 @@ mod tests {
     use crate::feed::State;
     use crate::season;
 
+    fn look(far: &mut Far) -> Seen {
+        let stamp = far.stamp();
+        far.look(&stamp)
+    }
+
     fn varint(mut n: usize) -> Vec<u8> {
         let mut out = vec![];
         while n >= 0x80 {
@@ -920,7 +988,7 @@ mod tests {
         let app = std::env::temp_dir().join(format!("inhuman-resources-far-{}", std::process::id()));
         let mut far = Far::at(app.clone(), HERE);
         std::fs::create_dir_all(far.store()).unwrap();
-        assert!(far.look().0.is_empty(), "an empty store");
+        assert!(look(&mut far).0.is_empty(), "an empty store");
 
         let list = |status: &str| {
             let thread = format!(r#"{{"id":"t","title":"Far","providerInstanceId":"codex","status":"{status}"}}"#);
@@ -935,7 +1003,7 @@ mod tests {
         let end = [varint(0), varint(0), varint(records.len()), varint(index.len() - 5)].concat();
         let table = [&records[..], &index, &end, &vec![0; 48 - end.len()]].concat();
         std::fs::write(far.store().join("000005.ldb"), table).unwrap();
-        let (people, _, _, _) = far.look();
+        let (people, _, _, _) = look(&mut far);
         assert_eq!(people.len(), 1, "not the list of this Mac");
         assert_eq!((people[0].id.as_str(), &people[0].state), ("t", &State::Working(Act::Think)));
 
@@ -954,7 +1022,7 @@ mod tests {
         let (first, last) = group.split_at(20);
         let head = |part: &[u8], kind: u8| [&[0; 4][..], &(part.len() as u16).to_le_bytes(), &[kind], part].concat();
         std::fs::write(far.store().join("000006.log"), [head(first, 2), head(last, 4)].concat()).unwrap();
-        let (people, accounts, limits, _) = far.look();
+        let (people, accounts, limits, _) = look(&mut far);
         assert_eq!(people[0].state, State::Working(Act::Wait), "the log is newer than the table");
         assert_eq!(people[0].account, format!("{THERE}/codex"));
         assert_eq!(
@@ -1001,12 +1069,12 @@ mod tests {
                 if n % 5 == 0 {
                     // The app is in the middle of a write.
                     std::fs::write(far.store().join("000006.log"), &file).unwrap();
-                    far.look();
+                    look(&mut far);
                 }
             }
             std::fs::write(far.store().join("000006.log"), &file).unwrap();
             let mut new = Far::at(app.clone(), HERE);
-            assert_eq!(far.look().0, new.look().0, "after {n}");
+            assert_eq!(look(&mut far).0, look(&mut new).0, "after {n}");
             assert!(far.seen.0.iter().any(|p| p.id == n.to_string()));
         }
         assert!(far.logs.values().all(|l| l.done == file.len() as u64 && l.records.len() == 2));
@@ -1079,7 +1147,7 @@ mod tests {
         // The app did not write all of this table yet.
         let table = far.store().join("000005.ldb");
         std::fs::write(&table, [0; 60]).unwrap();
-        far.look();
+        look(&mut far);
         assert!(far.tables.is_empty(), "it reads this table again");
         let mut spent: Vec<_> = far.spent.iter().map(|s| (s.tokens, crate::local(s.from), s.to - s.from)).collect();
         spent.sort();
@@ -1150,6 +1218,40 @@ mod tests {
                 limit("go", Period::Monthly, 30.0, None, None),
             ]
         );
+    }
+
+    #[test]
+    fn a_document_says_when_time_changes_it() {
+        let db = Connection::open_in_memory().unwrap();
+        let time = |from_now: &str| -> String {
+            db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)", [from_now], |r| r.get(0)).unwrap()
+        };
+        let left = |document: String| {
+            let page = &pages([(THERE.to_owned(), document.into())].iter(), HERE).unwrap()[0];
+            (page.until - crate::unix_now(), page.limits.len())
+        };
+        let thread = |part: &str, at: &str| {
+            let part = part.replace("AT", &time(at));
+            left(format!(r#"{{"snapshot":{{"threads":[{{"id":"t","title":"T",{part}}}]}}}}"#))
+        };
+        let near = |(left, limits): (i64, usize), seconds: i64, count| {
+            assert!((seconds - 2..=seconds + 1).contains(&left) && limits == count, "{left} {limits}, not {seconds}")
+        };
+        near(thread(r#""latestRunCompletedAt":"AT""#, "-9 hours"), 3600, 0);
+        near(thread(r#""latestRunCompletedAt":"AT""#, "-210 minutes"), 1800, 0);
+        near(thread(r#""limitRecovery":{"resetAt":"AT"}"#, "+5 minutes"), 300, 0);
+        near(thread(r#""snoozedUntil":"AT""#, "+6 minutes"), 360, 0);
+        let limit = |checked: &str, reset: &str| {
+            left(format!(
+                r#"{{"config":{{"providers":[{{"instanceId":"a","enabled":true,"usageLimits":{{"checkedAt":"{}","windows":[
+                   {{"id":"five_hour","kind":"session","label":"Session","usedPercent":9,"resetsAt":"{}"}}]}}}}]}}}}"#,
+                time(checked),
+                time(reset)
+            ))
+        };
+        near(limit("-1 minutes", "+9 minutes"), 540, 1);
+        near(limit("-110 minutes", "+5 hours"), 600, 1);
+        near(limit("+11 minutes", "+5 hours"), 600, 0);
     }
 
     #[test]

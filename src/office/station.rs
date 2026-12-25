@@ -1050,11 +1050,12 @@ impl Office {
                 let side = if w.view == 2 { -1.0 } else { 1.0 };
                 let to = room::slant((x - side * 28.0, y), side);
                 screen::question_mark(&mut screen::Glass { c, to: &to });
-            } else if w.works() && !w.calls() {
-                self.paint_things(c, w, seed);
-                self.inside_line(c, w);
             }
         });
+        if w.works() && !w.calls() {
+            self.paint_things(c, w, seed);
+            c.same(format_args!("line {key:?}"), |c| self.inside_line(c, w));
+        }
     }
 
     /// The end of the lines, from the ring in the glass to the hand.
