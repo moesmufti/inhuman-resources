@@ -264,7 +264,7 @@ So you see from the sofa if somebody needs you.
 - It takes titles, states and kinds of activity. It does not use the text of prompts, commands,
   files or answers.
 - It is light: about 30 MB of memory in the pixel style and 60 MB in the other two (more in a large
-  window, and for a moment when it reads a large token count), and 3 to 5% of one processor core while
+  window, and for a moment when it reads a large token count), and about 2% of one processor core while
   agents work. It paints only what changed: 30 times per second when somebody walks or plays, or a balloon comes
   or goes, at most 10 times per second when people only sit and work, and never when nobody can see the
   window.

@@ -13,7 +13,8 @@
    `./pictures.sh` makes them again (it needs ffmpeg). Run it when the look of the office changes.
 6. A query must use the indexes of T3 Code: its file is large, and the program reads it each second.
    Check a changed query with `EXPLAIN QUERY PLAN` on the real file, read-only. One read takes about
-   2 ms.
+   2 ms. Close the file after each read: T3 Code needs it alone at some moments. A look at all subagents
+   and snoozed threads comes only each 30 seconds (`Known` in `src/feed.rs`).
 7. When T3 Code changes its state file, fix the queries and the test tables in `src/feed.rs` and
    `src/tokens.rs` (an error there only hides the whiteboard, or it stops to count new turns), and
    the version in `README.md`. When it changes the copy of the linked machines, fix `src/far.rs`
