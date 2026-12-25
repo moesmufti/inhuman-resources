@@ -22,7 +22,7 @@ use objc2_quartz_core::{CALayer, CATransaction, kCAFilterLinear, kCAFilterNeares
 use crate::draw::Canvas;
 use crate::feed::Snapshot;
 use crate::lock;
-use crate::office::{CALM, Office, STEPS_PER_SECOND, Style};
+use crate::office::{Office, STEPS_PER_SECOND, Style};
 use crate::pages::Pages;
 use crate::unix_now;
 
@@ -323,9 +323,7 @@ impl OfficeView {
                 }
             }
         }
-        // The card under the mouse must come fast.
-        let calm = if stage.office.mouse.is_some() { CALM / 2 } else { CALM };
-        let pace = visible.then(|| if stage.office.lively() { 1 } else { calm });
+        let pace = visible.then(|| stage.office.pace());
         if stage.timer.as_ref().map(|t| t.1) == pace {
             return;
         }

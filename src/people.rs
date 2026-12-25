@@ -1,7 +1,10 @@
 //! The people: grown-up figures without faces. Everything is around the middle between their feet, in
 //! units; a standing person is 36 high.
 
+use std::f32::consts::TAU;
+
 use crate::draw::{Paint, Pen, Rgb, Shape, alpha, hi, lo, mix, tone};
+use crate::motion::{Stir, foot, knee};
 
 const HAIR: [Rgb; 8] = [0xFF3B2A24, 0xFF59402F, 0xFF8A6242, 0xFFA5834F, 0xFF22252E, 0xFF7A4030, 0xFFA5A39E, 0xFF2C2A33];
 const SKIN: [Rgb; 5] = [0xFFDDAE90, 0xFFC68F6E, 0xFF9C6A4D, 0xFF6B4635, 0xFFE6BFA6];
@@ -19,9 +22,11 @@ pub struct Look {
     glasses: bool,
     /// 0 a round neck, 1 a collar, 2 a cardigan.
     top: u64,
+    /// How it moves at this moment.
+    pub stir: Stir,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Arm {
     Down,
     /// "Can you come?"
@@ -36,15 +41,17 @@ pub enum Arm {
     Tablet,
     /// The head rests on it.
     Head,
-    /// The bat goes up and down.
+    /// The bat is back (-1), ready (0) or forward (1).
     Bat(f32),
+    /// Seen from behind: both hands far apart on the keys of a piano.
+    Piano,
     Keys,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pose {
-    /// The view (0 front, 1 back, 2 side) and the swing of the legs, from -1 to 1.
-    Stand(i32, f32),
+    /// The view: 0 front, 1 back, 2 side.
+    Stand(i32),
     /// At a desk.
     Desk(i32),
     /// On a sofa, seen from the front.
@@ -74,14 +81,15 @@ impl Look {
             beard: style < 3 && pick(32, 2) == 0,
             glasses: pick(36, 4) == 0,
             top: seed >> 44 & 3,
+            stir: Stir::default(),
         }
     }
 
     pub fn paint(&self, p: &mut Pen, pose: Pose, arm: Arm) {
         match pose {
-            Pose::Stand(0, step) => self.front(p, step, arm),
-            Pose::Stand(1, step) => self.back(p, step),
-            Pose::Stand(_, step) => self.side(p, step, arm),
+            Pose::Stand(0) => self.front(p, arm),
+            Pose::Stand(1) => self.back(p),
+            Pose::Stand(_) => self.side(p, arm),
             Pose::Desk(0) => self.bust(p, arm),
             Pose::Desk(1) => self.seen_from_behind(p, 0.0, if arm == Arm::Hold { arm } else { Arm::Keys }),
             Pose::Desk(_) => self.at_table(p, arm),
@@ -90,6 +98,39 @@ impl Look {
             Pose::Nap => self.asleep(p),
             Pose::Stool(up) => self.seen_from_behind(p, up, arm),
         }
+    }
+
+    // ── How it moves ────────────────────────────────────────────
+
+    /// The body above the hips: it breathes, and it leans.
+    fn upper<'p>(&self, p: &'p mut Pen) -> Pen<'p> {
+        p.turn((0.0, -16.0), self.stir.lean).taller(-15.0, 1.0 + self.stir.breath / 16.0)
+    }
+
+    /// How much lower it is while it stands or walks: it just got up, and each step goes down and up.
+    fn low(&self) -> f32 {
+        5.0 * self.stir.still + 0.55 * self.stir.gait * (2.0 * TAU * self.stir.step).cos()
+    }
+
+    /// How far the arm at the side of the first foot is forward (the other one is back), from -1 to 1.
+    fn arms(&self) -> f32 {
+        -self.stir.gait * (TAU * self.stir.step).cos()
+    }
+
+    /// One of its two feet while it walks: how far forward, and how high.
+    fn foot(&self, other: bool) -> (f32, f32) {
+        let (ahead, up) = foot(self.stir.step + if other { 0.5 } else { 0.0 });
+        (ahead * self.stir.gait, up * self.stir.gait)
+    }
+
+    /// The elbow and the hand on their way from where they work to the place of the pose.
+    fn comes(&self, from: [(f32, f32); 2], to: [(f32, f32); 2]) -> [(f32, f32); 2] {
+        between(to, from, self.stir.late)
+    }
+
+    /// The elbow and the hand with a mug: here, or at the mouth.
+    fn sips(&self, arm: Arm, here: [(f32, f32); 2], mouth: [(f32, f32); 2]) -> [(f32, f32); 2] {
+        between(here, mouth, if arm == Arm::Mug { self.stir.sip } else { 0.0 })
     }
 
     // ── Parts ───────────────────────────────────────────────────
@@ -159,7 +200,8 @@ impl Look {
 
     /// `(x, y)` is the middle of the head: 0 front, 1 back, 2 side.
     pub fn head(&self, p: &mut Pen, (x, y): (f32, f32), view: i32) {
-        let p = &mut p.shift(x, y);
+        let p = &mut p.turn((x, y + 3.4), self.stir.tilt);
+        let p = &mut p.shift(x, y + self.stir.nod);
         let (skin, hair) = (self.skin, self.hair);
         let locks = Paint::Down(-4.2, hi(hair, 0.16), 3.0, lo(hair, 0.18));
         let shine = alpha(hi(hair, 0.55), 0.42);
@@ -496,73 +538,116 @@ impl Look {
 
     // ── Poses ───────────────────────────────────────────────────
 
-    fn front(&self, p: &mut Pen, step: f32, arm: Arm) {
+    /// The legs from the front (`way` is 1) or from behind (-1): the foot that is forward is closer to you, or
+    /// farther away. Gives how far the hips are to the side, above the foot that carries it.
+    fn legs(&self, p: &mut Pen, way: f32) -> f32 {
+        let (low, sway) = (self.low(), 0.55 * self.stir.gait * (TAU * self.stir.step).sin());
         for side in [-1.0, 1.0] {
-            let lift = (step * side).max(0.0) * 1.6;
-            let leg = [(side * 2.0, -16.6, 4.5), (side * 2.0, -9.0 - lift, 3.4), (side * 2.1, -1.8 - lift, 2.6)];
-            self.shoe(p, side * 2.1, -lift, 2.4);
-            p.fill(Shape::limb(&leg), Paint::Down(-17.0, hi(self.legs, 0.08), 0.0, lo(self.legs, 0.35)));
+            let (ahead, up) = self.foot(side < 0.0);
+            let down = way * ahead * 0.9 - up * 1.8;
+            let leg = [
+                (side * 2.0 + sway, -16.6 + low, 4.5),
+                (side * 2.0 + sway * 0.6, -9.0 + low * 0.5 - up * 1.4, 3.4),
+                (side * 2.1, -1.8 + down, 2.6),
+            ];
+            self.shoe(p, side * 2.1, down, 2.4);
+            let light = if way > 0.0 { 0.08 } else { 0.04 };
+            p.fill(Shape::limb(&leg), Paint::Down(-17.0, hi(self.legs, light), 0.0, lo(self.legs, 0.35)));
         }
-        let away = [(-4.4, -27.4, 3.2), (-5.7, -21.6, 2.6), (-5.4, -16.4, 2.1)];
-        p.fill(Shape::limb(&away), self.sleeve(0.0));
-        self.hand(p, -5.4, -15.2);
-        self.trunk(p, true);
-        self.head(p, (0.0, -32.9), 0);
-        match arm {
-            Arm::Call => {
-                self.hand(p, 7.2, -39.4);
-                p.fill(
-                    Shape::line(&[(7.3, -39.6), (7.8, -41.2)], 0.75)
-                        .and(Shape::line(&[(7.0, -39.6), (6.9, -41.4)], 0.75)),
-                    self.skin,
-                );
-                p.fill(Shape::limb(&[(4.3, -27.5, 3.3), (8.1, -31.8, 2.6), (7.3, -38.3, 2.0)]), self.sleeve(0.0));
-            }
-            _ => {
-                p.fill(Shape::limb(&[(4.4, -27.4, 3.2), (5.7, -21.6, 2.6), (5.4, -16.4, 2.1)]), self.sleeve(0.12));
-                self.hand(p, 5.4, -15.2);
-            }
-        }
+        sway
     }
 
-    fn back(&self, p: &mut Pen, step: f32) {
+    /// An arm that hangs, from the front or from behind: the elbow, and the end of the sleeve.
+    fn hangs(&self, side: f32) -> [(f32, f32); 2] {
+        let forward = (self.arms() * side).max(0.0);
+        [(side * 5.7, -21.6 - forward * 0.5), (side * (5.4 - forward * 1.1), -16.4 - forward * 1.8)]
+    }
+
+    fn front(&self, p: &mut Pen, arm: Arm) {
+        let sway = self.legs(p, 1.0);
+        let p = &mut p.shift(sway, self.low());
+        let p = &mut self.upper(p);
+        let [elbow, end] = self.hangs(-1.0);
+        p.fill(Shape::limb(&[(-4.4, -27.4, 3.2), (elbow.0, elbow.1, 2.6), (end.0, end.1, 2.1)]), self.sleeve(0.0));
+        self.hand(p, end.0, end.1 + 1.2);
+        self.trunk(p, true);
+        self.head(p, (0.0, -32.9), 0);
+        let rest = self.hangs(1.0);
+        if arm != Arm::Call {
+            let [elbow, end] = rest;
+            p.fill(Shape::limb(&[(4.4, -27.4, 3.2), (elbow.0, elbow.1, 2.6), (end.0, end.1, 2.1)]), self.sleeve(0.12));
+            return self.hand(p, end.0, end.1 + 1.2);
+        }
+        let [elbow, end] = self.comes(rest, [(8.1, -31.8), (7.3 + self.stir.hands[1], -38.3)]);
+        let hand = (end.0 + (end.0 - elbow.0) * 0.12, end.1 - 1.1 + 2.2 * self.stir.late);
+        self.hand(p, hand.0, hand.1);
+        if self.stir.late < 0.4 {
+            let fingers = Shape::line(&[(hand.0 + 0.1, hand.1 - 0.2), (hand.0 + 0.6, hand.1 - 1.8)], 0.75)
+                .and(Shape::line(&[(hand.0 - 0.2, hand.1 - 0.2), (hand.0 - 0.3, hand.1 - 2.0)], 0.75));
+            p.fill(fingers, self.skin);
+        }
+        p.fill(Shape::limb(&[(4.3, -27.5, 3.3), (elbow.0, elbow.1, 2.6), (end.0, end.1, 2.0)]), self.sleeve(0.0));
+    }
+
+    fn back(&self, p: &mut Pen) {
+        let sway = self.legs(p, -1.0);
+        let p = &mut p.shift(sway, self.low());
+        let p = &mut self.upper(p);
         for side in [-1.0, 1.0] {
-            let lift = (step * side).max(0.0) * 1.6;
-            self.shoe(p, side * 2.1, -lift, 2.4);
-            let leg = [(side * 2.0, -16.6, 4.5), (side * 2.0, -9.0 - lift, 3.4), (side * 2.1, -1.8 - lift, 2.6)];
-            p.fill(Shape::limb(&leg), Paint::Down(-17.0, hi(self.legs, 0.04), 0.0, lo(self.legs, 0.35)));
+            let [elbow, end] = self.hangs(side);
+            let end = (end.0 - side * 0.2, end.1);
             p.fill(
-                Shape::limb(&[(side * 4.4, -27.4, 3.2), (side * 5.7, -21.6, 2.6), (side * 5.2, -16.4, 2.1)]),
+                Shape::limb(&[(side * 4.4, -27.4, 3.2), (elbow.0, elbow.1, 2.6), (end.0, end.1, 2.1)]),
                 self.sleeve(0.06),
             );
-            self.hand(p, side * 5.2, -15.2);
+            self.hand(p, end.0, end.1 + 1.2);
         }
         self.trunk(p, false);
         self.head(p, (0.0, -32.9), 1);
     }
 
-    fn side(&self, p: &mut Pen, step: f32, arm: Arm) {
-        for (side, dark) in [(-1.0, 0.25), (1.0, 0.0)] {
-            let s = step * side;
-            let leg = [(0.0, -16.6, 5.0), (s * 2.4 + 0.3, -9.0, 3.6), (s * 3.8, -1.9, 2.6)];
-            self.shoe(p, s * 3.8, 0.0, 4.2);
-            p.fill(Shape::limb(&leg), Paint::Down(-17.0, lo(self.legs, dark), 0.0, lo(self.legs, 0.3 + dark)));
+    fn side(&self, p: &mut Pen, arm: Arm) {
+        let low = self.low();
+        for (other, dark) in [(true, 0.25), (false, 0.0)] {
+            let (ahead, up) = self.foot(other);
+            let (hip, end) = ((0.0, -16.6 + low), (ahead * 7.0, -1.9 - up * 2.2));
+            // The heel comes up first, and it also comes down first.
+            let pitch = -0.5 * up * ahead - 0.14 * (ahead - 0.6).max(0.0);
+            self.shoe(&mut p.turn(end, pitch), end.0, end.1 + 1.9, 4.2);
+            let mid = knee(hip, end, 7.35);
+            p.fill(
+                Shape::limb(&[(hip.0, hip.1, 5.0), (mid.0 + 0.2, mid.1, 3.7), (end.0, end.1, 2.6)]),
+                Paint::Down(-17.0, lo(self.legs, dark), 0.0, lo(self.legs, 0.3 + dark)),
+            );
         }
-        let far = match arm {
-            Arm::Bat(_) => [(0.6, -27.0, 2.9), (3.0, -22.6, 2.4), (5.6, -21.0, 1.9)],
-            _ => [(0.4, -27.0, 2.9), (0.8 + step * 2.0, -21.6, 2.4), (1.6 + step * 3.0, -16.6, 1.9)],
+        let p = &mut p.shift(0.0, low);
+        let p = &mut self.upper(p);
+        // An arm that swings: the elbow bends when it comes forward.
+        let swings = |x: f32, s: f32| {
+            let bend = s.max(0.0);
+            [(x - 0.4 + s * 2.3, -21.5 + s * s * 0.3), (x + 0.8 + s * 4.4 + bend, -16.5 - bend * 2.0 - s * s * 0.4)]
         };
-        p.fill(Shape::limb(&far), self.sleeve(0.3));
+        let arms = self.arms();
+        let [elbow, end] = match arm {
+            Arm::Bat(_) => [(3.0, -22.6), (5.6, -21.0)],
+            _ => swings(1.0, -arms),
+        };
+        p.fill(Shape::limb(&[(0.5, -27.0, 2.9), (elbow.0, elbow.1, 2.4), (end.0, end.1, 1.9)]), self.sleeve(0.3));
+        if self.stir.gait > 0.0 && !matches!(arm, Arm::Bat(_)) {
+            self.hand(p, end.0 + (end.0 - elbow.0) * 0.2, end.1 + (end.1 - elbow.1) * 0.2);
+        }
         self.torso(p);
         self.head(p, (0.7, -32.8), 2);
-        match arm {
-            Arm::Mug | Arm::Tablet => self.reach(p, (0.2, -27.0), (1.4, -21.6), (6.0, -23.4), arm),
-            Arm::Result | Arm::Flag => {
-                self.reach(p, (0.2, -27.0), (3.0, -22.6), (7.4, -26.0), arm);
-                proof(p, 8.6, -31.6, arm);
-            }
-            Arm::Bat(up) => self.reach(p, (0.2, -27.0), (3.4, -23.4), (8.2, -22.0 - up), arm),
-            _ => self.reach(p, (0.2, -27.0), (-0.4 - step * 2.0, -21.4), (0.8 - step * 3.0, -16.4), arm),
+        let up = self.stir.hands[1];
+        let [elbow, to] = match arm {
+            Arm::Mug | Arm::Tablet => self.sips(arm, [(1.4, -21.6), (6.0, -23.4)], [(3.8, -23.0), (3.8, -28.8)]),
+            Arm::Result | Arm::Flag => [(3.0, -22.6 - up * 0.5), (7.4, -26.0 - up)],
+            Arm::Bat(s) => [(3.4 + s * 0.8, -23.4 - s * 0.6), (8.2 + s * 0.9, -22.6 - s * 2.4)],
+            _ => swings(0.0, arms),
+        };
+        self.reach(p, (0.2, -27.0), elbow, to, arm);
+        if matches!(arm, Arm::Result | Arm::Flag) {
+            proof(p, 8.6, -31.6 - up, arm);
         }
     }
 
@@ -595,7 +680,8 @@ impl Look {
                     Paint::Down(to.1 - 6.0, 0xFF8FA4AE, to.1, 0xFF46525E),
                 );
             }
-            Arm::Bat(_) => {
+            Arm::Bat(swing) => {
+                let p = &mut p.turn(to, swing * 0.55);
                 p.fill(Shape::line(&[(to.0, to.1), (to.0 + 1.0, to.1 - 2.0)], 0.9), 0xFFA9825C);
                 p.fill(Shape::disc(to.0 + 1.5, to.1 - 3.6, 1.1, 2.4), 0xFF9A4438);
             }
@@ -614,52 +700,78 @@ impl Look {
 
     /// Behind a desk: head, shoulders and arms.
     fn bust(&self, p: &mut Pen, arm: Arm) {
-        let p = &mut p.shift(0.0, 5.0);
-        for side in [-1.0, 1.0] {
-            if side > 0.0 && matches!(arm, Arm::Mug | Arm::Head | Arm::Hold) {
+        let p = &mut p.shift(0.0, 5.0 * (1.0 - self.stir.still));
+        let p = &mut self.upper(p);
+        let raised = matches!(arm, Arm::Mug | Arm::Head | Arm::Hold);
+        for (side, up) in [(-1.0, self.stir.hands[0]), (1.0, self.stir.hands[1])] {
+            if side > 0.0 && raised {
                 continue;
             }
             p.fill(
-                Shape::limb(&[(side * 4.3, -27.3, 3.3), (side * 6.3, -21.2, 2.8), (side * 4.4, -18.0, 2.2)]),
+                Shape::limb(&[
+                    (side * 4.3, -27.3, 3.3),
+                    (side * 6.3, -21.2 - up * 0.5, 2.8),
+                    (side * 4.4, -18.0 - up, 2.2),
+                ]),
                 self.sleeve(0.06),
             );
         }
         self.trunk(p, true);
         self.head(p, (0.0, -32.9), 0);
-        if arm == Arm::Hold {
-            self.reach(p, (4.3, -27.3), (8.4, -23.2), (9.2, -30.4), arm);
-        }
-        if matches!(arm, Arm::Mug | Arm::Head) {
-            self.reach(p, (4.3, -27.3), (7.6, -21.6), (3.6, if arm == Arm::Mug { -26.6 } else { -29.8 }), arm);
+        if raised {
+            let to = match arm {
+                Arm::Hold => [(8.4, -23.2), (9.2, -30.4)],
+                Arm::Mug => [(7.6, -21.6), (2.4, -28.0)],
+                _ => [(7.6, -21.6), (3.6, -29.8)],
+            };
+            let [elbow, to] = self.comes([(6.3, -21.2), (4.4, -17.0)], to);
+            self.reach(p, (4.3, -27.3), elbow, to, arm);
         }
     }
 
     /// Seen from behind on a chair (`Keys`), that the caller paints in front, or on a stool.
     fn seen_from_behind(&self, p: &mut Pen, up: f32, arm: Arm) {
-        let p = &mut p.shift(0.0, 5.6 - up);
+        let whole = p;
+        let sinks = (5.6 - up) * (1.0 - self.stir.still);
         let keys = matches!(arm, Arm::Keys | Arm::Hold);
-        for side in [-1.0, 1.0] {
-            let (elbow, to) = match arm {
-                Arm::Hold if side > 0.0 => ((8.4, -24.6), (9.6, -30.4)),
-                Arm::Keys | Arm::Hold => ((7.2, -22.6), (5.2, -21.8)),
-                // Up beside the head, so that you see the sheet.
-                Arm::Result | Arm::Flag if side > 0.0 => ((8.4, -25.4), (9.6, -31.0)),
-                _ => ((7.2, -22.6), (4.6, -18.6)),
-            };
-            if matches!(arm, Arm::Result | Arm::Flag) && side > 0.0 {
-                proof(p, 10.4, -36.0, arm);
-                self.hand(p, 9.8, -31.6);
+        {
+            let p = &mut whole.shift(0.0, sinks);
+            let p = &mut self.upper(p);
+            for (side, lift) in [(-1.0, self.stir.hands[0]), (1.0, self.stir.hands[1])] {
+                let (elbow, to) = match arm {
+                    Arm::Hold if side > 0.0 => {
+                        let [elbow, to] = self.comes([(7.2, -22.6), (5.2, -21.8)], [(8.4, -24.6), (9.6, -30.4)]);
+                        (elbow, to)
+                    }
+                    Arm::Keys | Arm::Hold => ((7.2, -22.6 - lift * 0.6), (5.2, -21.8 - lift)),
+                    Arm::Piano => {
+                        // The hands go over the keys while the body goes from side to side.
+                        let over = self.stir.lean * 40.0 * side;
+                        ((8.2 + over * 0.5, -23.6), (9.0 + over, -28.0 - lift * 1.2))
+                    }
+                    // Up beside the head, so that you see the sheet.
+                    Arm::Result | Arm::Flag if side > 0.0 => ((8.4, -25.4 - lift * 0.5), (9.6, -31.0 - lift)),
+                    _ => ((7.2, -22.6 - lift * 0.6), (4.6, -18.6 - lift)),
+                };
+                if matches!(arm, Arm::Result | Arm::Flag) && side > 0.0 {
+                    proof(p, 10.4, -36.0 - lift, arm);
+                    self.hand(p, 9.8, -31.6 - lift);
+                }
+                if arm == Arm::Piano {
+                    self.hand(p, side * to.0, to.1 - 0.9);
+                }
+                if arm == Arm::Hold && side > 0.0 {
+                    self.hand(p, to.0 + 0.1, to.1 - 0.8);
+                }
+                p.fill(
+                    Shape::limb(&[(side * 4.4, -27.3, 3.3), (side * elbow.0, elbow.1, 2.7), (side * to.0, to.1, 2.1)]),
+                    self.sleeve(0.06),
+                );
             }
-            if arm == Arm::Hold && side > 0.0 {
-                self.hand(p, 9.7, -31.2);
-            }
-            p.fill(
-                Shape::limb(&[(side * 4.4, -27.3, 3.3), (side * elbow.0, elbow.1, 2.7), (side * to.0, to.1, 2.1)]),
-                self.sleeve(0.06),
-            );
+            self.trunk(p, false);
         }
-        self.trunk(p, false);
         if !keys {
+            let p = &mut whole.shift(0.0, 5.6 - up);
             for side in [-1.0, 1.0] {
                 let y = up - 5.6;
                 self.shoe(p, side * 3.0, y - 1.4, 2.4);
@@ -669,30 +781,39 @@ impl Look {
                 );
             }
         }
-        self.head(p, (0.0, -32.7), 1);
+        let p = &mut whole.shift(0.0, sinks);
+        self.head(&mut self.upper(p), (0.0, -32.7), 1);
     }
 
     /// At the end of a table, seen from the side.
     fn at_table(&self, p: &mut Pen, arm: Arm) {
+        let (sits, [far, near]) = (1.0 - self.stir.still, self.stir.hands);
         self.seated_legs(p, 12.0, 7.0);
-        let p = &mut p.shift(0.0, 5.0);
+        let p = &mut p.shift(0.0, 5.0 * sits);
         let p = &mut p.turn((0.0, -16.0), 0.07);
-        p.fill(Shape::limb(&[(0.6, -26.8, 2.9), (4.0, -21.6, 2.5), (9.2, -21.4, 1.9)]), self.sleeve(0.3));
+        let p = &mut self.upper(p);
+        let other = [(0.6, -26.8, 2.9), (4.0, -21.6 - far * 0.5, 2.5), (9.2, -21.4 - far, 1.9)];
+        p.fill(Shape::limb(&other), self.sleeve(0.3));
         self.torso(p);
         self.head(p, (0.9, -32.7), 2);
-        match arm {
-            Arm::Mug => self.reach(p, (0.2, -26.8), (2.8, -22.0), (4.9, -27.4), arm),
-            Arm::Head => self.reach(p, (0.2, -26.8), (4.2, -21.6), (2.9, -29.8), arm),
-            Arm::Hold => self.reach(p, (0.2, -26.8), (4.8, -22.8), (6.6, -30.0), arm),
-            _ => self.reach(p, (0.2, -26.8), (2.6, -21.0), (8.8, -20.8), arm),
-        }
+        let keys = [(2.6, -21.0 - near * 0.5), (8.8, -20.8 - near)];
+        let [elbow, to] = match arm {
+            Arm::Mug => self.comes(keys, [(3.4, -22.6), (4.1, -28.6)]),
+            Arm::Head => self.comes(keys, [(4.2, -21.6), (2.9, -29.8)]),
+            Arm::Hold => self.comes(keys, [(4.8, -22.8), (6.6, -30.0)]),
+            _ => keys,
+        };
+        self.reach(p, (0.2, -26.8), elbow, to, arm);
     }
 
     fn seated_legs(&self, p: &mut Pen, seat: f32, knee: f32) {
+        // Who comes from its feet has its hips high and its knees back.
+        let up = self.stir.still;
+        let (seat, knee, back) = (seat + (16.6 - seat) * up, knee * (1.0 - up), up * (seat - 9.0));
         for (dark, dx) in [(0.3, 0.8), (0.0, 0.0)] {
             let foot = knee + dx - 0.6;
             self.shoe(p, foot, 0.0, 4.2);
-            let leg = [(0.0, -seat, 5.0), (knee + dx, -seat + 0.2, 4.0), (foot, -1.8, 2.7)];
+            let leg = [(0.0, -seat, 5.0), (knee + dx, -seat + 0.2 + back, 4.0), (foot, -1.8, 2.7)];
             p.fill(
                 Shape::limb(&leg),
                 Paint::Down(-seat - 2.0, lo(hi(self.legs, 0.08), dark), 0.0, lo(self.legs, 0.3 + dark)),
@@ -702,16 +823,19 @@ impl Look {
 
     fn on_sofa(&self, p: &mut Pen, arm: Arm) {
         {
-            let p = &mut p.shift(0.0, 5.4);
+            let p = &mut p.shift(0.0, 5.4 * (1.0 - self.stir.still));
+            let p = &mut self.upper(p);
             p.fill(Shape::limb(&[(-4.3, -27.3, 3.3), (-6.8, -21.6, 2.8), (-4.6, -17.2, 2.1)]), self.sleeve(0.0));
             self.trunk(p, true);
             self.head(p, (0.0, -32.9), 0);
             if matches!(arm, Arm::Result | Arm::Flag) {
-                self.reach(p, (4.3, -27.3), (8.4, -23.4), (9.6, -28.4), arm);
-                proof(p, 10.2, -33.6, arm);
-                self.hand(p, 9.5, -28.8);
+                let up = self.stir.hands[1];
+                self.reach(p, (4.3, -27.3), (8.4, -23.4 - up * 0.5), (9.6, -28.4 - up), arm);
+                proof(p, 10.2, -33.6 - up, arm);
+                self.hand(p, 9.5, -28.8 - up);
             } else {
-                self.reach(p, (4.3, -27.3), (6.8, -21.6), (2.6, -21.0), arm);
+                let [elbow, to] = self.sips(arm, [(6.8, -21.6), (2.6, -21.0)], [(7.4, -22.0), (1.8, -28.0)]);
+                self.reach(p, (4.3, -27.3), elbow, to, arm);
             }
         }
         // The thighs come to you, and the feet are crossed on the floor.
@@ -740,8 +864,10 @@ impl Look {
         }
         self.seated_legs(p, 9.6, if arm == Arm::Head { 6.4 } else { 7.6 });
         let bent = arm == Arm::Head;
-        let p = &mut p.shift(0.0, 7.0);
-        let p = &mut p.turn((0.0, -16.0), if bent { 0.42 } else { -0.13 });
+        let sits = 1.0 - self.stir.still;
+        let p = &mut p.shift(0.0, 7.0 * sits);
+        let p = &mut p.turn((0.0, -16.0), if bent { 0.42 } else { -0.13 } * sits);
+        let p = &mut self.upper(p);
         self.torso(p);
         if bent {
             // The head in the hands, elbows on the knees.
@@ -750,15 +876,12 @@ impl Look {
             self.reach(p, (0.2, -27.0), (6.2, -22.0), (4.0, -31.2), arm);
         } else {
             self.head(p, (0.7, -32.8), 2);
-            self.reach(
-                p,
-                (0.2, -27.0),
-                (1.6, -21.2),
-                if matches!(arm, Arm::Result | Arm::Flag) { (7.4, -25.4) } else { (6.0, -23.8) },
-                arm,
-            );
+            let up = self.stir.hands[1];
+            let hand = if matches!(arm, Arm::Result | Arm::Flag) { (7.4, -25.4 - up) } else { (6.0, -23.8) };
+            let [elbow, to] = self.sips(arm, [(1.6, -21.2), hand], [(3.8, -22.8), (3.8, -28.8)]);
+            self.reach(p, (0.2, -27.0), elbow, to, arm);
             if matches!(arm, Arm::Result | Arm::Flag) {
-                proof(p, 8.6, -30.6, arm);
+                proof(p, 8.6, -30.6 - up, arm);
             }
         }
     }
@@ -775,10 +898,12 @@ impl Look {
         {
             let p = &mut p.shift(2.2, 7.4);
             let p = &mut p.turn((0.0, -16.0), -0.62);
+            let p = &mut self.upper(p);
             self.torso(p);
             let mut back = p.turn((0.4, -30.0), -0.30);
             self.head(&mut back, (0.7, -32.8), 2);
         }
+        let p = &mut p.shift(0.0, 0.0).taller(-7.0, 1.0 + self.stir.breath * 0.06);
         let wool = 0xFF8D877C;
         let over = [
             (1.2, -13.6),
@@ -816,6 +941,7 @@ impl Look {
                 );
             }
         }
+        let p = &mut self.upper(p);
         self.trunk(p, true);
         self.head(p, (0.0, -32.9), 0);
         self.hand(p, -3.6, -40.0);
@@ -824,8 +950,10 @@ impl Look {
 
     /// The free arm of an intern in the air, in front of what it carries.
     pub fn near_arm(&self, p: &mut Pen) {
-        p.fill(Shape::limb(&[(4.4, -27.4, 3.2), (6.4, -22.0, 2.7), (3.6, -18.6, 2.1)]), self.sleeve(0.10));
-        self.hand(p, 2.8, -18.4);
+        let up = self.stir.hands[1];
+        let arm = [(4.4, -27.4, 3.2), (6.4, -22.0 - up * 0.5, 2.7), (3.6, -18.6 - up, 2.1)];
+        p.fill(Shape::limb(&arm), self.sleeve(0.10));
+        self.hand(p, 2.8, -18.4 - up);
     }
 
     /// An intern at a bench: only head, shoulders and arms. Some look at who is next to them, or think.
@@ -834,12 +962,13 @@ impl Look {
         let m = if seed & 1 == 0 { 1.0 } else { -1.0 };
         let p = &mut p.scale(m, 1.0);
         let way = seed >> 1 & 3;
-        for side in [-1.0, 1.0] {
+        let p = &mut self.upper(p);
+        for (side, up) in [(-1.0, self.stir.hands[0]), (1.0, self.stir.hands[1])] {
             if side > 0.0 && way == 1 {
                 continue;
             }
             p.fill(
-                Shape::limb(&[(side * 4.3, -27.3, 3.3), (side * 5.9, -21.2, 2.8), (side * 4.0, -18.6, 2.2)]),
+                Shape::limb(&[(side * 4.3, -27.3, 3.3), (side * 5.9, -21.2 - up * 0.8, 2.8), (side * 4.0, -18.6 - up, 2.2)]),
                 self.sleeve(0.06),
             );
         }
@@ -853,6 +982,10 @@ impl Look {
             _ => self.head(&mut p.turn((0.0, -30.0), if way == 2 { 0.07 } else { 0.0 }), (0.0, -32.9), 0),
         }
     }
+}
+
+fn between(a: [(f32, f32); 2], b: [(f32, f32); 2], t: f32) -> [(f32, f32); 2] {
+    [0, 1].map(|n| (a[n].0 + (b[n].0 - a[n].0) * t, a[n].1 + (b[n].1 - a[n].1) * t))
 }
 
 pub fn mug(p: &mut Pen, x: f32, y: f32, colour: Rgb) {

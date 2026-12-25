@@ -9,6 +9,7 @@ mod feed;
 mod font;
 #[cfg(target_os = "macos")]
 mod lock;
+mod motion;
 mod office;
 #[cfg(target_os = "macos")]
 mod pages;

@@ -6,6 +6,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use crate::battery::{self, Dock};
 use crate::draw::{Canvas, Paint, Pen, Rgb, Shape, alpha, hi, lo, mix, tone};
 use crate::feed::{Limit, Period};
+use crate::motion::ease;
 use crate::people::{Arm, Look, Pose};
 use crate::season::Season;
 use crate::{board, room, screen};
@@ -431,18 +432,22 @@ pub fn astronaut(p: &mut Pen, look: &Look, suit: Rgb, tablet: bool, right: Hand)
     let cloth = |dark: f32| Paint::Down(-31.0, lo(hi(suit, 0.16), dark), 0.0, lo(suit, 0.28 + dark));
     let glove = |y: f32| Paint::Down(y - 2.0, 0xFFE6EBEC, y + 2.0, 0xFF93A2AD);
     let p = &mut p.shift(0.0, 19.0);
+    // Its legs go after its head, and its hand works.
+    let (kick, taps) = (look.stir.tilt * 9.0, look.stir.hands[1]);
     // The pack on the back.
     p.fill(Shape::round(-7.4, -31.6, 14.8, 16.0, 3.0), Paint::Down(-31.0, 0xFFB4C0C8, -16.0, 0xFF5D6E7F));
     for (hip, knee, foot, dark) in
         [((2.2, -16.0), (5.0, -9.6), (3.4, -3.0), 0.16), ((-2.2, -16.0), (-3.6, -8.4), (-5.0, -1.0), 0.0)]
     {
-        p.fill(Shape::limb(&[(hip.0, hip.1, 5.6), (knee.0, knee.1, 4.4), (foot.0, foot.1, 3.8)]), cloth(dark));
+        let leg = [(hip.0, hip.1, 5.6), (knee.0 - kick * 0.4, knee.1, 4.4), (foot.0 - kick, foot.1, 3.8)];
+        p.fill(Shape::limb(&leg), cloth(dark));
+        let foot = (foot.0 - kick, foot.1);
         let boot = Shape::limb(&[(foot.0, foot.1 + 0.6, 4.2), (foot.0 + 0.5, foot.1 + 2.0, 4.2)]);
         p.fill(boot, Paint::Down(-4.0, METAL, 2.0, 0xFF7B8B98));
     }
     let (hand, elbow) = match right {
         Hand::Out => (super::REACH, (9.4, -23.6)),
-        Hand::Work => ((5.2, -19.2), (8.8, -21.8)),
+        Hand::Work => ((5.2, -19.2 - taps * 1.6), (8.8, -21.8 - taps)),
         Hand::Chin => ((3.8, -28.4), (9.4, -23.4)),
         Hand::Free => ((12.0, -19.6), (9.2, -24.6)),
     };
@@ -585,7 +590,7 @@ pub fn pod(c: &mut Canvas, s: Skin, x: f32, y: f32, m: f32, look: &Look) {
     p.fill(Shape::round(-22.4, -7.8, 44.8, 15.6, 7.8), Paint::Down(-8.0, 0xFF1F3A50, 8.0, 0xFF6E9DB4));
     p.fill(Shape::round(-19.0, 2.8, 38.0, 4.2, 2.1), 0xFFD3E0E5);
     p.fill(Shape::round(10.0, 0.6, 9.4, 4.0, 1.9), 0xFFEEF3F4);
-    look.paint(&mut p.turn((0.0, 0.0), FRAC_PI_2).scale(-1.0, 1.0).shift(-0.4, 17.6), Pose::Stand(2, 0.0), Arm::Down);
+    look.paint(&mut p.turn((0.0, 0.0), FRAC_PI_2).scale(-1.0, 1.0).shift(-0.4, 17.6), Pose::Stand(2), Arm::Down);
     let blanket = [
         (-20.0, 3.6),
         (-19.6, -2.6),
@@ -616,7 +621,7 @@ pub fn high_pod(c: &mut Canvas, s: Skin, x: f32, y: f32, look: &Look) {
     };
     shell(c, 0.0, Paint::Across(x - 11.0, s.edge(), x + 11.0, lo(s.body(), 0.1)));
     shell(c, 1.9, Paint::Down(y - 44.0, 0xFF1F3A50, y - 3.0, 0xFF6E9DB4));
-    look.paint(&mut Pen::new(c, x, y - 4.6).scale(0.84, 0.84), Pose::Stand(0, 0.0), Arm::Down);
+    look.paint(&mut Pen::new(c, x, y - 4.6).scale(0.84, 0.84), Pose::Stand(0), Arm::Down);
     // The cold in it comes up to the shoulders.
     let cold = Shape::corners(x - 9.1, y - 27.0, 18.2, 23.1, [2.0, 2.0, 9.1, 9.1]);
     c.fill(&cold, Paint::Down(y - 27.0, 0x60C5D6DE, y - 18.0, 0xE8B4CAD5));
@@ -626,17 +631,19 @@ pub fn high_pod(c: &mut Canvas, s: Skin, x: f32, y: f32, look: &Look) {
 
 /// Bad luck for one person: a few small stones with cold tails. They come down slowly, only here.
 /// For who stands they are higher and closer together, because the deck is above them.
-pub fn meteors(c: &mut Canvas, s: Skin, (x, y): (f32, f32), stands: bool, t: i64) {
+pub fn meteors(c: &mut Canvas, s: Skin, (x, y): (f32, f32), stands: bool, t: f64) {
     for (n, (dx, up, r)) in
         [(-8.0, 38.0, 1.1), (-1.6, 41.4, 0.9), (4.4, 37.4, 1.3), (10.6, 40.8, 1.0)].into_iter().enumerate()
     {
         let (up, fall) = if stands { (44.0 + (up - 39.4) * 0.4, 0.2) } else { (up, 0.7) };
-        let down = ((t + n as i64 * 3) % 6) as f32 * fall;
+        let on = ((t * 0.8 + (n * 3) as f64) % 6.0) as f32;
+        // It comes and goes in the air.
+        let (down, seen) = (on * fall, ease(on * 1.4) * ease((6.0 - on) * 1.4));
         let (mx, my) = (x + dx - down * 0.6, y - up + down);
         let tail = [(mx - r * 0.3, my - r * 0.9), (mx + 4.4 + r, my - 6.4 - r), (mx + r * 0.9, my + r * 0.2)];
-        c.fill(&Shape::poly(&tail), Paint::Down(my - 6.4 - r, 0x00CFE4F0, my, 0xC8DCEBF3));
+        c.fill(&Shape::poly(&tail), Paint::Down(my - 6.4 - r, 0x00CFE4F0, my, alpha(0xFFDCEBF3, 0.78 * seen)));
         let r = r * 1.25;
-        c.fill(&Shape::disc(mx, my, r, r), Paint::Down(my - r, s.by(0xFFB3A79E, 0xFF94857A), my + r, 0xFF4A423C));
+        c.fill(&Shape::disc(mx, my, r, r), Paint::Down(my - r, alpha(s.by(0xFFB3A79E, 0xFF94857A), seen), my + r, alpha(0xFF4A423C, seen)));
     }
 }
 
@@ -712,12 +719,12 @@ pub fn water(c: &mut Canvas, s: Skin, x: f32, y: f32) {
     });
 }
 
-pub fn fish(c: &mut Canvas, x: f32, y: f32, t: i64) {
+pub fn fish(c: &mut Canvas, x: f32, y: f32, t: f64) {
+    let fine = |v: f32| (v * 16.0).round() / 16.0;
     for (n, colour) in [(0, 0xFFD08A5E), (1, 0xFFE3D2AC), (2, 0xFFBFD0D9)] {
-        let at = t / (1 + n) + n * 9;
-        let (side, right) = (screen::bounce(at, 12), at.rem_euclid(24) < 12);
-        let p = &mut Pen::new(c, x - 6.0 + side, y - 29.0 + n as f32 * 4.0);
-        let p = &mut p.scale(if right { 1.0 } else { -1.0 }, 1.0);
+        let ((side, down), way) = room::swims(t, n, 12.0);
+        let p = &mut Pen::new(c, x - 6.0 + fine(side), y - 29.0 + n as f32 * 4.0 + fine(down));
+        let p = &mut p.scale(way, 1.0);
         let tail = Shape::poly(&[(-1.4, 0.0), (-2.8, -1.1), (-2.8, 1.1)]);
         p.fill(Shape::blob(&[(-1.6, 0.0), (0.0, -1.1), (1.9, 0.0), (0.0, 1.1)]).and(tail), colour);
     }

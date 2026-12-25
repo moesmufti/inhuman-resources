@@ -29,8 +29,12 @@
 9. The office shows things with pictures, not with words. The only text is the card under the mouse,
    an error, and the two figures on the whiteboard.
    The batteries show levels and pace marks. Keep percentages on the card under the mouse.
-10. The office is for the corner of the eye, so it is calm. Nothing blinks, a thing that always moves
-    changes about one time per second (`Office::second`), and a game without players is off. The colours
+10. The office is for the corner of the eye, so it is calm. Nothing blinks, and a game without players is off.
+    What always moves is small and soft, it rests in between, and not all people move at the same moment:
+    a breath, a look aside, fingers on the keys (`src/motion.rs`). It gets at most 10 pictures per second
+    (`Office::slow`), and the 30 are for who walks or plays. Nothing jumps: use `ease` and `drift`. The pictures
+    on the screens change about one time per second (`Office::second`). All that a painter reads must be in
+    the key of its `Canvas::same`, also a small movement. The colours
     are soft: `draw::tone` does that for the colour of an account. Only who needs you is bright, and
     nothing else in the room is amber. Paint a thing that never moves in `room::paint`
     or `station::room`: `Canvas::again` paints only the parts where a shape or the light changed.

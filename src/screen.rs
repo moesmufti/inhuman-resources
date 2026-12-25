@@ -40,8 +40,13 @@ impl Glass<'_> {
 
 /// Goes from 0 to `most` and back.
 pub fn bounce(t: i64, most: i32) -> f32 {
-    let at = t.rem_euclid(2 * most as i64) as i32;
-    at.min(2 * most - at) as f32
+    to_and_fro(t as f64, most as f32)
+}
+
+/// The same between two whole numbers.
+pub fn to_and_fro(t: f64, most: f32) -> f32 {
+    let at = t.rem_euclid(2.0 * most as f64) as f32;
+    at.min(2.0 * most - at)
 }
 
 /// `t` counts seconds. `team` has the colours of the interns.

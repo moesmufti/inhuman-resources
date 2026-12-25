@@ -202,6 +202,7 @@ impl Painter<'_> {
     /// A robot that cleans the floor, and mostly the cat on it.
     fn paint_robot(&self, c: &mut Canvas) {
         let ((x, left), y) = (self.robot(), self.lane());
+        let x = x as i32;
         c.oval(x + 9, y + 1, 11, 2, 0x48000000);
         c.pill(x - 1, y - 5, 20, 6, INK);
         c.rect(x, y - 4, 18, 2, 0xFFD5D9E4);
@@ -295,7 +296,7 @@ impl Painter<'_> {
             let free = w.person.state == State::Done { unread: false };
             let hand = x + [-3, 0, 3, -9][w.view as usize];
             match self.plan.rest(i) {
-                Rest::Arcade | Rest::Solo | Rest::Fish | Rest::Tv(_) => {}
+                Rest::Arcade | Rest::Solo | Rest::Race | Rest::Fish | Rest::Tv(_) => {}
                 Rest::Pong(half) => {
                     let other = if half == Half::Left { i + 1 } else { i - 1 };
                     let two = self.workers.iter().any(|o| o.spot == Some(Spot::Sofa(other)) && o.path.is_empty());

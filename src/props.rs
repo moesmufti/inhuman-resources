@@ -110,7 +110,7 @@ fn fur(top: f32) -> Paint {
 }
 
 /// A cat from the side that looks at you, with its head on the right. `sits`: on its robot. `step` is
-/// the swing of its legs, `tail` from 0 to 1.
+/// how far it is in its steps, as an angle, `tail` from 0 to 1.
 pub fn cat(p: &mut Pen, sits: bool, step: f32, tail: f32, season: Season) {
     if sits {
         let up = [(-3.4, -1.4), (-6.2, -2.4), (-6.8, -6.0), (-5.6, -9.0 - tail), (-6.6, -11.6 - tail)];
@@ -127,12 +127,15 @@ pub fn cat(p: &mut Pen, sits: bool, step: f32, tail: f32, season: Season) {
         }
         face(p, 1.8, -10.6, season);
     } else {
+        let p = &mut p.shift(0.0, 0.25 * (2.0 * step).cos());
         let up = [(-5.6, -6.0), (-7.8, -7.4), (-7.8, -10.6 - tail), (-6.8, -13.0 - tail), (-7.6, -15.0 - tail)];
         p.fill(Shape::curve(&up, 1.4), lo(FUR, 0.10));
         p.fill(Shape::line(&[(-7.4, -14.4 - tail), (-7.6, -15.2 - tail)], 1.4), CREAM);
-        for (x, s, dark) in [(-4.2, -step, 0.32), (3.4, step, 0.32), (-5.0, step, 0.08), (2.6, -step, 0.08)] {
+        for (x, way, dark) in [(-4.2, -1.0, 0.32), (3.4, 1.0, 0.32), (-5.0, 1.0, 0.08), (2.6, -1.0, 0.08)] {
+            // A foot is up while it goes forward.
+            let (s, up) = (way * step.sin(), 0.9 * (way * step.cos()).max(0.0));
             let paint = Paint::Down(-4.4, lo(FUR, dark), 0.0, lo(CREAM, dark));
-            p.fill(Shape::limb(&[(x, -4.4, 2.1), (x + s * 1.4, -0.7, 1.5)]), paint);
+            p.fill(Shape::limb(&[(x, -4.4, 2.1), (x + s * 0.6 + up * 0.5, -2.6 - up * 0.4, 1.8), (x + s * 1.9, -0.7 - up, 1.5)]), paint);
         }
         let body = [(-6.6, -4.4), (-5.6, -7.4), (-1.0, -7.4), (3.4, -7.8), (5.0, -5.6), (3.4, -3.2), (-5.0, -2.8)];
         p.fill(Shape::blob(&body), Paint::Down(-7.8, hi(FUR, 0.20), -2.8, lo(FUR, 0.20)));
@@ -186,11 +189,12 @@ pub fn shoe(p: &mut Pen) {
 }
 
 /// Bad weather for one person. The middle of the cloud is (0, 0).
-pub fn cloud(p: &mut Pen, t: i64) {
+pub fn cloud(p: &mut Pen, t: f64) {
     for n in 0..7 {
-        let down = ((t * 3 + n * 5) % 11) as f32;
+        let down = ((t * 4.5 + (n * 5) as f64) % 11.0) as f32;
         let x = -7.2 + n as f32 * 2.4;
-        p.fill(Shape::line(&[(x, 3.4 + down), (x - 0.7, 6.2 + down)], 0.42), alpha(0xFF9DB9C9, 0.75 - down * 0.05));
+        let seen = (0.75 - down * 0.05) * (down / 2.0).min(1.0) * ((11.0 - down) / 2.0).min(1.0);
+        p.fill(Shape::line(&[(x, 3.4 + down), (x - 0.7, 6.2 + down)], 0.42), alpha(0xFF9DB9C9, seen));
     }
     let puffs = [
         (-7.0, 1.0, 3.6, 2.8),

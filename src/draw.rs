@@ -47,14 +47,12 @@ pub struct Canvas {
 /// What `raster` needs for a shape. It keeps the memory for the next one.
 #[derive(Default)]
 struct Desk {
-    /// How much of each pixel in one row a shape covers.
-    row: Vec<f32>,
+    /// For each pixel in one row: how much more of it a shape covers than of the one before.
+    row: Vec<i32>,
     /// All edges: x and y of the top, y of the end, how far it goes aside per row, and its way.
     edges: Vec<[f32; 5]>,
     /// The edges that cross a line.
     here: Vec<[f32; 5]>,
-    /// Where they cross it, and their way.
-    hits: Vec<(f32, f32)>,
 }
 
 /// A part of a picture, from the left and the top to the right and the end.
@@ -418,7 +416,38 @@ impl Canvas {
             .map(|i| i as f32 / 14.0)
             .map(|t| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t + slack * 4.0 * t * (1.0 - t)))
             .collect();
-        self.fill(&Shape::line(&points, width), c);
+        let (first, shape) = (self.list.ops.len(), Shape::line(&points, width));
+        self.fill(&shape, c);
+        // It goes from corner to corner of a large box that is almost empty. In pieces next to each other,
+        // only a small part of the picture is new when it moves.
+        if self.list.ops.len() == first {
+            return;
+        }
+        let Some(op) = self.list.ops.pop() else { return };
+        let ([left, top, right, end], f) = (op.place, self.fine);
+        let lies = right - left > end - top;
+        let (from, to) = if lies { (left, right) } else { (top, end) };
+        let mut start = from;
+        while start < to {
+            let stop = if to - start < 36 { to } else { start + 24 };
+            let along = |p: &(f32, f32)| if lies { *p } else { (p.1, p.0) };
+            // The part of the thread between these two, and a bit more.
+            let (mut least, mut most) = (f32::MAX, f32::MIN);
+            for (a, b) in points.iter().map(along).zip(points[1..].iter().map(along)) {
+                let edge = (width + 1.0) * f;
+                if a.0.max(b.0) * f + edge > start as f32 && a.0.min(b.0) * f - edge < stop as f32 {
+                    (least, most) = (least.min(a.1.min(b.1) * f - edge), most.max(a.1.max(b.1) * f + edge));
+                }
+            }
+            let (low, high) = (least.floor() as i32, most.ceil() as i32);
+            let piece = if lies {
+                [start, low.max(top), stop, high.min(end)]
+            } else {
+                [low.max(left), start, high.min(right), stop]
+            };
+            self.write(op.art, piece);
+            start = stop;
+        }
     }
 
     /// The size in pixels.
@@ -459,10 +488,11 @@ impl Canvas {
 
     /// Paint outlines, but only in this part of the picture.
     fn raster(&mut self, points: &[(f32, f32)], ends: &[usize], paint: Paint, [from_x, top, to_x, end]: Place) {
-        const STEPS: i32 = 4;
+        // A pixel that is covered. In whole numbers a part of the picture is exactly the same as all of it.
+        const FULL: i32 = 1 << 16;
         let (f, wide) = (self.fine, self.size().0);
         let mut desk = std::mem::take(&mut self.desk);
-        let Desk { row, edges: all, here, hits } = &mut desk;
+        let Desk { row, edges: all, here } = &mut desk;
         all.clear();
         all.extend(
             edges(points, ends)
@@ -474,76 +504,86 @@ impl Canvas {
         let mut later = all.iter().peekable();
         here.clear();
         if row.len() <= wide as usize {
-            row.resize(wide as usize + 1, 0.0);
+            row.resize(wide as usize + 1, 0);
         }
         let light = self.light.clone().filter(|_| self.lit);
         // The last colour and its light: most pixels next to each other have the same.
         let mut last = (0, 0, 0);
         for y in top..end {
-            let (mut left, mut right) = (wide, 0);
-            for step in 0..STEPS {
-                let at = y as f32 + (step as f32 + 0.5) / STEPS as f32;
-                while let Some(e) = later.next_if(|e| e[1] <= at) {
-                    here.push(*e);
-                }
-                here.retain(|e| at < e[2]);
-                hits.clear();
-                hits.extend(here.iter().map(|e| (e[0] + (at - e[1]) * e[3], e[4])));
-                // Mostly there are two.
-                for n in 1..hits.len() {
-                    let mut n = n;
-                    while n > 0 && hits[n].0 < hits[n - 1].0 {
-                        hits.swap(n, n - 1);
-                        n -= 1;
-                    }
-                }
-                let (mut turns, mut from) = (0.0, 0.0);
-                for &(x, way) in hits.iter() {
-                    if turns == 0.0 {
-                        from = x;
-                    }
-                    turns += way;
-                    if turns != 0.0 {
-                        continue;
-                    }
-                    let (a, b) = (from.clamp(from_x as f32, to_x as f32), x.clamp(from_x as f32, to_x as f32));
-                    if b <= a {
-                        continue;
-                    }
-                    let (first, last) = (a as i32, (b.ceil() as i32 - 1).max(a as i32));
-                    (left, right) = (left.min(first), right.max(last + 1));
-                    let part = 1.0 / STEPS as f32;
-                    if first == last {
-                        row[first as usize] += (b - a) * part;
-                    } else {
-                        row[first as usize] += (first as f32 + 1.0 - a) * part;
-                        row[first as usize + 1..last as usize].iter_mut().for_each(|c| *c += part);
-                        row[last as usize] += (b - last as f32) * part;
-                    }
-                }
+            let (high, low) = (y as f32, y as f32 + 1.0);
+            while let Some(e) = later.next_if(|e| e[1] < low) {
+                here.push(*e);
             }
-            let (left, right) = (left as usize, right.min(to_x) as usize);
+            here.retain(|e| high < e[2]);
+            let (mut left, mut right) = (to_x, from_x);
+            // Each edge covers all that is at its right, as far as it goes down in this row, and a part of the
+            // pixels that it goes through. An edge that goes up takes that away again. `row` has the
+            // differences between two pixels next to each other.
+            for e in here.iter() {
+                let (from, to) = (e[1].max(high), e[2].min(low));
+                let [a, b] = [from, to].map(|at| e[0] + (at - e[1]) * e[3]);
+                let ((a, b), down) = (if a < b { (a, b) } else { (b, a) }, (to - from) * e[4] * FULL as f32);
+                let (first, end) = (a.floor() as i32, b.floor() as i32);
+                if first >= to_x {
+                    right = to_x;
+                    continue;
+                }
+                let start = first.max(from_x);
+                (left, right) = (left.min(start), right.max((end + 1).min(to_x)));
+                // How much is at the right of the edge up to here, for one pixel.
+                let until = |u: f32| match u - a {
+                    ..=0.0 => 0.0,
+                    _ if u >= b => u - (a + b) * 0.5,
+                    d => d * d / (2.0 * (b - a)),
+                };
+                let mut before = 0;
+                for x in start..=end.min(to_x - 1) {
+                    let part = if first == end {
+                        x as f32 + 1.0 - (a + b) * 0.5
+                    } else {
+                        until(x as f32 + 1.0) - until(x as f32)
+                    };
+                    let part = (down * part).round() as i32;
+                    row[x as usize] += part - before;
+                    before = part;
+                }
+                row[(end + 1).clamp(from_x, to_x) as usize] += down.round() as i32 - before;
+            }
+            if left >= right {
+                row[from_x as usize..=to_x as usize].fill(0);
+                continue;
+            }
+            let (left, right) = (left as usize, right as usize);
             let line = y as usize * wide as usize;
-            let (covers, line) = (&mut row[left..right.max(left)], &mut self.px[line + left..line + right.max(left)]);
+            let (covers, line) = (&mut row[left..right], &mut self.px[line + left..line + right]);
             let lights = light.as_ref().map(|l| (&l.map[(y as usize >> l.halved) * l.wide..], l.halved));
             let across = matches!(paint, Paint::Across(..));
             let mut c = paint.at(0.0, (y as f32 + 0.5) / f);
+            let mut sum = 0;
+            let mut cover = |more: &mut i32| {
+                sum += std::mem::take(more);
+                sum.abs().min(FULL) as u32
+            };
             if lights.is_none() && !across {
-                for (cover, at) in covers.iter_mut().zip(line) {
-                    match ((c >> 24) as f32 * std::mem::take(cover).min(1.0) + 0.5) as u32 {
+                for (more, at) in covers.iter_mut().zip(line) {
+                    match ((c >> 24) * cover(more) + FULL as u32 / 2) >> 16 {
                         0 => {}
                         255 => *at = c,
                         a => *at = blend(*at, c, a),
                     }
                 }
-                row[to_x as usize] = 0.0;
+                row[right] = 0;
                 continue;
             }
-            for (n, (cover, at)) in covers.iter_mut().zip(line).enumerate() {
-                let (cover, x) = (std::mem::take(cover).min(1.0), left + n);
+            for (n, (more, at)) in covers.iter_mut().zip(line).enumerate() {
+                let (cover, x) = (cover(more), left + n);
                 // Two pixels next to each other have the same colour.
                 if across && (n == 0 || x & 1 == 0) {
                     c = paint.at(((x & !1) as f32 + 1.0) / f, 0.0);
+                }
+                let a = ((c >> 24) * cover + FULL as u32 / 2) >> 16;
+                if a == 0 {
+                    continue;
                 }
                 let mut c = c;
                 if let Some((map, halved)) = lights {
@@ -553,13 +593,9 @@ impl Canvas {
                     }
                     c = last.2;
                 }
-                match ((c >> 24) as f32 * cover + 0.5) as u32 {
-                    0 => {}
-                    255 => *at = c,
-                    a => *at = blend(*at, c, a),
-                }
+                *at = if a == 255 { c } else { blend(*at, c, a) };
             }
-            row[to_x as usize] = 0.0;
+            row[right] = 0;
         }
         self.desk = desk;
     }
@@ -926,7 +962,7 @@ impl Shape {
             return line.first().map_or(all, |&(x, y, r)| Self::disc(x, y, r, r));
         }
         // One outline as long as the line bends a little. A sharp bend starts another one, and the round
-        // ends of the two make the joint.
+        // end of the first makes the joint.
         let mut from = 0;
         while from + 1 < line.len() {
             let mut to = from + 1;
@@ -953,6 +989,9 @@ impl Shape {
                 if n == last {
                     all.points.extend((0..=last).map(|n| side(n, -1.0)));
                 }
+                if n == 0 && from > 0 {
+                    continue; // The round end of the last outline is the joint.
+                }
                 let ((x, y, r), (dx, dy, _)) = (line[from + n], across[n]);
                 let (dx, dy) = (dx * m, dy * m);
                 all.points
@@ -970,8 +1009,9 @@ impl Shape {
         let mut out = vec![];
         for i in 0..n {
             let [a, b, c, d] = [points[(i + n - 1) % n], points[i], points[(i + 1) % n], points[(i + 2) % n]];
-            for step in 0..6 {
-                out.push(between([a, b, c, d], step as f32 / 6.0));
+            let steps = bends(b, c);
+            for step in 0..steps {
+                out.push(between([a, b, c, d], step as f32 / steps as f32));
             }
         }
         Self::poly(&out)
@@ -999,8 +1039,9 @@ impl Shape {
         let mut out = vec![points[0]];
         for i in 0..n as i32 - 1 {
             let [a, b, c, d] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
-            for step in 1..=5 {
-                out.push(between([a, b, c, d], step as f32 / 5.0));
+            let steps = bends(b, c);
+            for step in 1..=steps {
+                out.push(between([a, b, c, d], step as f32 / steps as f32));
             }
         }
         Self::line(&out, width)
@@ -1012,6 +1053,12 @@ impl Shape {
         self.ends.extend(other.ends.iter().map(|e| e + from));
         self
     }
+}
+
+/// In how many straight pieces a smooth line goes from one point to the next: more when that is far, and
+/// never so few that you see it.
+fn bends(a: (f32, f32), b: (f32, f32)) -> usize {
+    ((1.5 + (b.0 - a.0).hypot(b.1 - a.1) * 0.55).round() as usize).clamp(2, 6)
 }
 
 /// Points on a circle, or on one half of it, in the direction of all outlines: more for a large one.
@@ -1148,13 +1195,15 @@ impl Light {
     }
 }
 
-/// Add a part. Parts that touch become one, so that no shape there is painted two times.
+/// Add a part. Two parts become one when that is less work: a part more costs about as much as some pixels.
+/// Parts can share pixels: each of them is painted from nothing.
 pub fn join(parts: &mut Vec<Place>, mut place: Place) {
-    let touch = |p: &Place, q: Place| p[0] <= q[2] && q[0] <= p[2] && p[1] <= q[3] && q[1] <= p[3];
+    const PART: i64 = 500;
+    let size = |[left, top, right, end]: Place| (right - left) as i64 * (end - top) as i64;
+    let both = |p: Place, q: Place| [p[0].min(q[0]), p[1].min(q[1]), p[2].max(q[2]), p[3].max(q[3])];
     if place[0] < place[2] && place[1] < place[3] {
-        while let Some(n) = parts.iter().position(|p| touch(p, place)) {
-            let p = parts.swap_remove(n);
-            place = [p[0].min(place[0]), p[1].min(place[1]), p[2].max(place[2]), p[3].max(place[3])];
+        while let Some(n) = parts.iter().position(|p| size(both(*p, place)) <= size(*p) + size(place) + PART) {
+            place = both(parts.swap_remove(n), place);
         }
         parts.push(place);
     }
@@ -1249,6 +1298,14 @@ impl<'a> Pen<'a> {
 
     pub fn shift(&mut self, x: f32, y: f32) -> Pen<'_> {
         self.with([1.0, 0.0, x, 0.0, 1.0, y])
+    }
+
+    /// Longer by this factor, with `y` in its place.
+    pub fn taller(mut self, y: f32, by: f32) -> Pen<'a> {
+        let [_, q, x, _, s, down] = self.to;
+        let to = y * (1.0 - by);
+        self.to = [self.to[0], q * by, x + q * to, self.to[3], s * by, down + s * to];
+        self
     }
 
     pub fn spot(&self, x: f32, y: f32) -> (f32, f32) {

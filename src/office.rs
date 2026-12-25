@@ -12,6 +12,7 @@ use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State, spare_co
 use crate::people::{self, Arm, Look, Pose};
 use crate::props;
 use crate::room::{self, Sun};
+use crate::motion::{Game, LIFT, SIT, STRIDE, Stir, WALK, arc, drift, ease};
 use crate::screen;
 use crate::season::{self, Season};
 use crate::tokens::Tokens;
@@ -35,9 +36,11 @@ const SOFA_H: i32 = 46;
 /// The pictures per second while something moves. Also a display with 60 per second shows each one
 /// equally long.
 pub const STEPS_PER_SECOND: u64 = 30;
-/// The steps between two pictures of a calm office.
-#[cfg(target_os = "macos")]
-pub const CALM: u64 = STEPS_PER_SECOND / 2;
+/// The steps between two pictures of a small and slow movement, also while somebody else walks.
+const SMALL_STEPS: u64 = 3;
+/// The same in the pixel style, where a calm office changes two times per second.
+#[cfg(any(target_os = "macos", test))]
+const CALM: u64 = STEPS_PER_SECOND / 2;
 
 const SOFT: Rgb = 0xFFB9C0D4;
 const NEEDS_YOU: &str = "Needs you";
@@ -157,6 +160,8 @@ pub enum Rest {
     Pong(Half),
     /// Something to play alone: the piano, or the driving simulator in the pixel style.
     Solo,
+    /// The driving simulator in the other styles.
+    Race,
     /// Only in the pixel style.
     Arcade,
     Fish,
@@ -386,9 +391,13 @@ impl Plan {
             1 if wide && self.style == Style::Pixel => {
                 &[Tv(Left), Tv(Right), Sofa, Chat(Left), Chat(Right), Fish, Sofa]
             }
-            0 => &[Sofa, Chat(Left), Chat(Right), Solo, Pong(Left), Pong(Right), Fish, Coffee],
-            1 if wide => &[Tv(Left), Tv(Right), Chat(Left), Chat(Right), Sofa, Chat(Left), Chat(Right), Sofa],
-            1 => &[Tv(Left), Tv(Right), Pong(Left), Pong(Right), Coffee],
+            0 => &[Sofa, Chat(Left), Chat(Right), Solo, Pong(Left), Pong(Right), Race, Coffee],
+            1 if self.style == Style::Pixel => &[Tv(Left), Tv(Right), Pong(Left), Pong(Right), Coffee],
+            1 if self.lounge_cols > 6 => {
+                &[Tv(Left), Tv(Right), Chat(Left), Chat(Right), Fish, Chat(Left), Chat(Right), Sofa]
+            }
+            1 if wide => &[Tv(Left), Tv(Right), Chat(Left), Chat(Right), Race, Sofa],
+            1 => &[Tv(Left), Tv(Right), Pong(Left), Pong(Right), Race],
             _ => &[Chat(Left), Chat(Right), Sofa, Sofa],
         };
         let rest = plan[col as usize % plan.len()];
@@ -411,7 +420,7 @@ impl Plan {
             Spot::Desk(i) => self.faces(i),
             Spot::Sofa(i) => match self.rest(i) {
                 Rest::Sofa => 0,
-                Rest::Solo | Rest::Arcade | Rest::Tv(_) => 1,
+                Rest::Solo | Rest::Race | Rest::Arcade | Rest::Tv(_) => 1,
                 Rest::Chat(Half::Right) | Rest::Pong(Half::Right) => 3,
                 _ => 2,
             },
@@ -561,6 +570,13 @@ struct Worker {
     ring: (f32, f32),
     /// The work is done: confetti, since so many seconds, from this place.
     party: Option<(f32, (f32, f32))>,
+    /// How fast it walks now, and how far it is in its two steps.
+    speed: f32,
+    step: f32,
+    /// From 0 (it sits) to 1 (it stands).
+    upright: f32,
+    /// What its hand does at the desk, and how far the hand is there: 0 is on the keys.
+    busy: (Arm, f32),
 }
 
 /// An intern on a balloon or at the team table.
@@ -572,10 +588,6 @@ struct Float {
     y: f32,
     vx: f32,
     vy: f32,
-    /// Where it is on the picture: a balloon that only sways a little moves in the calm steps.
-    shown: (f32, f32),
-    /// How long it was at its end then.
-    ended: f32,
     age: f32,
     /// After the end: did it go well, and how long ago.
     end: Option<(bool, f32)>,
@@ -651,6 +663,126 @@ impl Worker {
         [(0.0, 0.0), (9.0, 7.0), (0.0, 3.0), (0.0, 3.0)][self.view as usize]
     }
 
+    /// Does it stand, or does it go to stand?
+    fn stands(&self, plan: &Plan) -> bool {
+        match self.spot {
+            _ if !self.path.is_empty() => true,
+            Some(Spot::Desk(_)) => self.calls(),
+            Some(Spot::Sofa(i)) => {
+                let rest = plan.rest(i);
+                matches!(rest, Rest::Coffee | Rest::Fish | Rest::Arcade | Rest::Pong(_))
+                    || rest == Rest::Solo && plan.style == Style::Station
+            }
+            _ => true,
+        }
+    }
+
+    /// Go on for one step along the path, with a soft start and a soft end.
+    fn walk(&mut self, plan: &Plan, dt: f32) {
+        const PUSH: f32 = 100.0;
+        let far = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).abs() + (b.1 - a.1).abs();
+        let Some(&next) = self.path.front() else { return };
+        if self.upright < 0.6 {
+            return; // First get up.
+        }
+        let mut most = f32::MAX;
+        let (mut at, mut sum) = ((self.x, self.y), 0.0);
+        for (n, to) in self.path.iter().enumerate() {
+            sum += far(at, *to);
+            // Slower at a corner, and slow at the end.
+            let turns = self.path.get(n + 1).is_none_or(|on| {
+                let ((ax, ay), (bx, by)) = ((to.0 - at.0, to.1 - at.1), (on.0 - to.0, on.1 - to.1));
+                ax * bx + ay * by < 0.9 * ax.hypot(ay) * bx.hypot(by)
+            });
+            let there = if n + 1 == self.path.len() { 7.0 } else { WALK * 0.6 };
+            if turns {
+                most = most.min((there * there + 2.0 * PUSH * sum).sqrt());
+            }
+            at = *to;
+        }
+        self.speed = (self.speed + PUSH * dt).min(WALK).min(most);
+        let mut step = self.speed * dt;
+        self.step = (self.step + step / STRIDE).fract();
+        let mut to = next;
+        loop {
+            let ((dx, dy), left) = ((to.0 - self.x, to.1 - self.y), far((self.x, self.y), to));
+            if left > 0.01 {
+                self.view = if dx.abs() > dy.abs() { if dx > 0.0 { 2 } else { 3 } } else { (dy < 0.0) as i32 };
+            }
+            if left > step {
+                (self.x, self.y) = (self.x + dx / left * step, self.y + dy / left * step);
+                return;
+            }
+            step -= left;
+            (self.x, self.y) = to;
+            self.path.pop_front();
+            let Some(&more) = self.path.front() else { break };
+            to = more;
+        }
+        (self.view, self.speed) = (self.spot.map_or(0, |s| plan.view(s)), 0.0);
+    }
+
+    /// Everything that its body does at this moment.
+    fn stir(&mut self, plan: &Plan, game: Option<(Game, Option<i64>)>, steps: u64, dt: f32) {
+        let time = steps as f64 / STEPS_PER_SECOND as f64;
+        let (seed, stands) = (hash(&self.person.id), self.stands(plan));
+        let by = dt / SIT;
+        self.upright = if stands { (self.upright + by).min(1.0) } else { (self.upright - by).max(0.0) };
+        let wants = match self.person.state {
+            State::Working(_) if plan.style == Style::Station && station::holds(self) => Arm::Hold,
+            State::Working(Act::Think) => Arm::Head,
+            State::Working(_) if sips(time, seed) => Arm::Mug,
+            _ => Arm::Keys,
+        };
+        if wants != self.busy.0 {
+            self.busy.1 -= dt / LIFT;
+            if self.busy.1 <= 0.0 {
+                // The lines are in the hand at once.
+                self.busy = (wants, if wants == Arm::Hold { 1.0 } else { 0.0 });
+            }
+        } else {
+            self.busy.1 = (self.busy.1 + dt / LIFT).min(1.0);
+        }
+        let up = ease(self.upright);
+        let still = if stands { 1.0 - up } else { up };
+        let on = self.path.is_empty();
+        // Small movements go in fewer steps, and not all of them in the same picture.
+        let moves = !on || game.is_some() || self.upright != stands as i32 as f32;
+        if !moves && !(steps + seed).is_multiple_of(SMALL_STEPS) {
+            return;
+        }
+        let mut stir = match self.person.state {
+            _ if !on && plan.style == Style::Station => Stir::default(), // Without weight nobody walks.
+            _ if !on => Stir { step: self.step, gait: ease(self.speed / WALK * 1.1), ..Stir::default() },
+            _ if self.calls() => Stir { late: still, ..Stir::calls(time, seed) },
+            State::Working(act) => {
+                let types = !matches!(act, Act::Think | Act::Meet | Act::Wait) && self.busy.0 == Arm::Keys;
+                Stir { late: 1.0 - ease(self.busy.1), ..Stir::at_work(time, seed, types) }
+            }
+            State::Napping(_) => {
+                // Without a chair to lie in, the head goes down.
+                let lies = matches!(self.spot, Some(Spot::Sofa(i)) if matches!(plan.rest(i), Rest::Chat(_)));
+                let much = if lies || plan.style == Style::Station { 0.0 } else { 1.0 };
+                Stir { tilt: 0.2 * much, nod: 1.1 * much, ..Stir::asleep(time, seed) }
+            }
+            State::Failed => Stir { tilt: 0.0, ..Stir::asleep(time, seed) },
+            _ => match (game, self.spot) {
+                (Some((game, side)), _) => Stir::plays(time, seed, game.swing(side)),
+                (_, Some(Spot::Sofa(i))) if self.plays() && plan.rest(i) == Rest::Solo => Stir::at_piano(time, seed),
+                (_, Some(Spot::Sofa(i))) if self.plays() && plan.rest(i) == Rest::Race => {
+                    Stir::drives(time, seed, room::bend(time))
+                }
+                (_, Some(Spot::Sofa(i))) => {
+                    let mug = self.sits(plan.rest(i), self.holds(seed, Arm::Result)).1 == Arm::Mug;
+                    Stir::at_rest(time, seed, mug)
+                }
+                _ => Stir::default(),
+            },
+        };
+        stir.still = still;
+        self.look.stir = stir.round(plan.fine);
+    }
+
     /// How far to the side of its place in the station somebody is who needs you: not at the desk.
     fn before_airlock(&self, style: Style) -> f32 {
         if style == Style::Station && self.calls() { self.aside(style).0 } else { 0.0 }
@@ -685,11 +817,12 @@ impl Worker {
             Rest::Sofa => (Pose::Sofa, hold),
             Rest::Chat(_) => (Pose::Chair, hold),
             Rest::Tv(_) => (Pose::Stool(-3.0), look),
-            Rest::Solo => (Pose::Stool(-1.0), look),
-            Rest::Coffee => (Pose::Stand(2, 0.0), if self.plays() { Arm::Mug } else { hold }),
-            Rest::Fish | Rest::Arcade => (Pose::Stand(2, 0.0), look),
+            Rest::Solo => (Pose::Stool(-1.0), if self.plays() { Arm::Piano } else { hold }),
+            Rest::Race => (Pose::Stool(-1.0), look),
+            Rest::Coffee => (Pose::Stand(2), if self.plays() { Arm::Mug } else { hold }),
+            Rest::Fish | Rest::Arcade => (Pose::Stand(2), look),
             // This one only had no better place.
-            Rest::Pong(_) => (Pose::Stand(2, 0.0), hold),
+            Rest::Pong(_) => (Pose::Stand(2), hold),
         }
     }
 
@@ -733,6 +866,8 @@ struct Cat {
     /// Where it sits or goes to; none when it belongs on the robot.
     seat: Option<(f32, f32)>,
     path: VecDeque<(f32, f32)>,
+    /// How far it is in its steps.
+    step: f32,
     /// It is not on the robot.
     away: bool,
 }
@@ -777,6 +912,8 @@ pub struct Office {
     time: f64,
     /// The time of the last step, in Unix seconds.
     now: i64,
+    /// Our own time when that second started: the two clocks do not step together.
+    turned: f64,
     opened: bool,
     /// The mouse, in screen pixels: who is under it gets a card.
     pub mouse: Option<(i32, i32)>,
@@ -811,6 +948,7 @@ impl Office {
             steps: 0,
             time: 0.0,
             now: 0,
+            turned: 0.0,
             opened: false,
             mouse: None,
         }
@@ -898,6 +1036,10 @@ impl Office {
                 papers: 0,
                 ring: (0.0, 0.0),
                 party: None,
+                speed: 0.0,
+                step: 0.0,
+                upright: 1.0,
+                busy: (Arm::Keys, 0.0),
             });
         }
         for w in &mut self.workers {
@@ -1000,8 +1142,8 @@ impl Office {
             }
             for f in &mut w.floats {
                 (f.x, f.y) = (f.x + w.x - x, f.y + w.y - y);
-                f.shown = (f.x, f.y);
             }
+            (w.speed, w.upright) = (0.0, w.stands(&self.plan) as i32 as f32);
         }
         let seat = self.lap();
         self.cat = Cat { seat, away: seat.is_some(), ..Cat::default() };
@@ -1025,21 +1167,21 @@ impl Office {
     }
 
     /// Where the robot is, and if it goes to the left: one way, a long rest, and back.
-    fn robot(&self) -> (i32, bool) {
+    fn robot(&self) -> (f32, bool) {
         if self.plan.style == Style::Station {
             // It rests at the tunnel, so that the cat on it is not next to somebody who does not wait.
             // It does not go through a module.
-            let (home, long) = (station::TUNNEL as i32 - 9, (station::free_deck(&self.plan) - 36) as i64);
-            if long < 24 {
+            let (home, long) = (station::TUNNEL - 9.0, (station::free_deck(&self.plan) - 36) as f32);
+            if long < 24.0 {
                 return (home, false);
             }
-            let at = (self.time * 2.0) as i64 % (4 * long);
-            return (home + (if at < long { at } else { (2 * long - at).max(0) }) as i32, at >= long);
+            let at = (self.slow() * 2.0 % (4.0 * long as f64)) as f32;
+            return (home + if at < long { at } else { (2.0 * long - at).max(0.0) }, at >= long);
         }
-        let long = (self.plan.w - CORRIDOR - 34).max(1) as i64;
-        let at = (self.time * 2.0) as i64 % (4 * long);
-        let left = at >= 2 * long;
-        (CORRIDOR + 8 + if left { long - (at - 2 * long).min(long) } else { at.min(long) } as i32, left)
+        let long = (self.plan.w - CORRIDOR - 34).max(1) as f32;
+        let at = (self.slow() * 2.0 % (4.0 * long as f64)) as f32;
+        let left = at >= 2.0 * long;
+        (CORRIDOR as f32 + 8.0 + if left { long - (at - 2.0 * long).min(long) } else { at.min(long) }, left)
     }
 
     /// The floor under the robot.
@@ -1053,7 +1195,7 @@ impl Office {
 
     fn move_cat(&mut self, dt: f32) {
         let (seat, (robot, left), lane) = (self.lap(), self.robot(), self.lane() as f32);
-        let ride = (robot + 9) as f32;
+        let ride = robot + 9.0;
         // Not through the big plant in the corner.
         let hall = if self.plan.style == Style::Station { self.plan.style.hall() } else { CORRIDOR as f32 - 3.0 };
         let cat = &mut self.cat;
@@ -1071,7 +1213,8 @@ impl Office {
                 cat.path = [(hall + 12.0, cat.y), gates[0], gates[1], (hall + 12.0, y), (x, y)].into();
             }
         }
-        let mut step = 40.0 * dt;
+        let mut step = 34.0 * dt;
+        cat.step = (cat.step + step / 13.0).fract();
         while let Some(&(tx, ty)) = cat.path.front() {
             let (dx, dy) = (tx - cat.x, ty - cat.y);
             let far = dx.abs() + dy.abs();
@@ -1160,21 +1303,57 @@ impl Office {
         self.problem.is_none() && self.workers.iter().any(|w| matches!(w.person.state, State::Working(_)))
     }
 
-    /// Does something move that needs all steps on the screen? Without it, one picture in `CALM`
-    /// steps looks the same: the clocks of all other things change at most once in that time.
+    /// Does something move that needs all steps on the screen? Without weight a ball is slow.
     #[cfg(any(target_os = "macos", test))]
     pub fn lively(&self) -> bool {
-        let busy = |w: &Worker| !w.path.is_empty() || w.party.is_some() || w.floats.iter().any(Float::moves);
+        let soft = self.plan.style != Style::Pixel;
+        let busy = |w: &Worker| {
+            let rises = soft && w.upright != w.stands(&self.plan) as i32 as f32;
+            !w.path.is_empty()
+                || rises
+                || w.party.is_some()
+                || w.floats.iter().any(Float::moves)
+                || self.plan.style == Style::Studio && self.game(w).is_some_and(|(game, _)| game.on())
+        };
         let strolls = !self.cat.path.is_empty() || (self.cat.away && self.cat.seat.is_none());
         strolls || self.workers.iter().any(|w| w.spot.is_some() && busy(w))
     }
 
+    /// The steps of one picture. Who sits and works moves a little: for that one half of the steps is enough.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn pace(&self) -> u64 {
+        match self.plan.style {
+            _ if self.lively() => 1,
+            Style::Pixel if self.mouse.is_some() => CALM / 2, // The card must come fast.
+            Style::Pixel => CALM,
+            _ => SMALL_STEPS,
+        }
+    }
+
+    /// The game that somebody plays with a ball, and at which end of the table when there are two.
+    fn game(&self, w: &Worker) -> Option<(Game, Option<i64>)> {
+        let Some(Spot::Sofa(i)) = w.spot.filter(|_| w.plays()) else { return None };
+        let slow = self.plan.style == Style::Station;
+        match self.plan.rest(i) {
+            Rest::Pong(half) if self.partner(half, i) => {
+                let right = half == Half::Right;
+                let table = (i - right as i32) as u64;
+                Some((Game::at(self.time, if slow { 2.1 } else { 1.25 }, table), Some(right as i64)))
+            }
+            Rest::Pong(_) => Some((Game::at(self.time, if slow { 2.6 } else { 0.95 }, i as u64), None)),
+            Rest::Solo if slow => Some((Game::at(self.time, 2.6, i as u64), None)),
+            _ => None,
+        }
+    }
+
     /// One step: the time of one picture while something moves.
     pub fn tick(&mut self, unix: i64) {
-        self.now = unix;
         let dt = 1.0 / STEPS_PER_SECOND as f32;
         self.steps += 1;
         self.time = self.steps as f64 / STEPS_PER_SECOND as f64;
+        if unix != self.now {
+            (self.now, self.turned) = (unix, self.time);
+        }
         // Use a larger unit again, but only with a free desk and when the office is calm for a while.
         if self.steps.is_multiple_of(STEPS_PER_SECOND) {
             let need = self.need();
@@ -1195,36 +1374,23 @@ impl Office {
         }
         let in_station = self.plan.style == Style::Station;
         let outside = if in_station { station::outside(&self.plan, &self.workers) } else { HashMap::new() };
-        for w in &mut self.workers {
-            let mut step = 72.0 * dt;
-            while let Some(&(tx, ty)) = w.path.front() {
-                let (dx, dy) = (tx - w.x, ty - w.y);
-                let far = dx.abs() + dy.abs();
-                if far > 0.01 {
-                    w.view = if dx.abs() > dy.abs() { if dx > 0.0 { 2 } else { 3 } } else { (dy < 0.0) as i32 };
-                }
-                if far > step {
-                    (w.x, w.y) = (w.x + dx / far * step, w.y + dy / far * step);
-                    break;
-                }
-                step -= far;
-                (w.x, w.y) = (tx, ty);
-                w.path.pop_front();
-                if w.path.is_empty() {
-                    w.view = w.spot.map_or(0, |s| self.plan.view(s));
-                }
+        let games: Vec<_> = self.workers.iter().map(|w| self.game(w)).collect();
+        for (w, game) in self.workers.iter_mut().zip(games) {
+            w.walk(&self.plan, dt);
+            if self.plan.style != Style::Pixel {
+                w.stir(&self.plan, game, self.steps, dt);
+            } else {
+                w.upright = 1.0; // Its people stand up at once.
             }
             w.party = w.party.map(|(t, at)| (t + dt, at)).filter(|(t, _)| *t < PARTY);
             float_on(w, &self.plan, &outside, self.time, dt);
-            let calm = self.steps.is_multiple_of(CALM);
-            // Without weight a team goes slower: one step in two seconds, and not all teams at the same time.
-            let turn = self.steps / CALM + hash(&w.person.id) % 4;
-            let slow = self.plan.style == Style::Station && !turn.is_multiple_of(4);
-            let steps = |f: &&mut Float| f.moves() || calm && (!slow || f.end.is_some());
-            w.floats
-                .iter_mut()
-                .filter(steps)
-                .for_each(|f| (f.shown, f.ended) = ((f.x, f.y), f.end.map_or(0.0, |e| e.1)));
+            for f in w.floats.iter_mut().filter(|_| self.plan.style != Style::Pixel) {
+                let seed = hash(&f.intern.id);
+                if (self.steps + seed).is_multiple_of(SMALL_STEPS) {
+                    let types = !on_paper(f.intern.act) && has_work(f.intern.act);
+                    f.look.stir = Stir::at_work(self.time, seed, types).round(self.plan.fine);
+                }
+            }
         }
         self.workers.retain(|w| !(w.leaves() && w.path.is_empty()));
         self.move_cat(dt);
@@ -1244,7 +1410,11 @@ impl Office {
         let places = || (0..self.plan.desks()).map(Spot::Desk).chain((0..self.plan.sofas()).map(Spot::Sofa));
         let used: Vec<Spot> = places().filter(|s| self.workers.iter().any(|w| w.spot == Some(*s))).collect();
         let calls: Vec<Spot> = self.calling().filter_map(|w| w.spot).collect();
-        let plays: Vec<Spot> = self.workers.iter().filter(|w| w.plays()).filter_map(|w| w.spot).collect();
+        // The television is on for each person who sits there.
+        let watches = |w: &Worker| {
+            w.path.is_empty() && matches!(w.spot, Some(Spot::Sofa(i)) if matches!(self.plan.rest(i), Rest::Tv(_)))
+        };
+        let plays = self.workers.iter().filter(|w| w.plays() || watches(w)).filter_map(|w| w.spot).collect();
         let naps: Vec<Spot> = self.workers.iter().filter(|w| w.naps()).filter_map(|w| w.spot).collect();
         let same = (sun, season, drinks) == (self.sun, self.season, self.drinks)
             && [&used, &calls, &plays, &naps] == [&self.used, &self.calls, &self.plays, &self.naps];
@@ -1281,10 +1451,7 @@ impl Office {
     fn paint_over(&self, c: &mut Canvas, unix: i64, local: i64) {
         let season = self.season;
         let cuckoo = (0..CUCKOO).contains(&(unix - self.routine));
-        let (plans, second) = (self.plans, self.second(0));
-        c.same(format_args!("alive {plans} {season:?} {:?} {local} {second} {cuckoo}", self.plays), |c| {
-            room::alive(c, &self.plan, season, &self.plays, (local, second), cuckoo);
-        });
+        room::alive(c, &self.plan, season, &self.plays, (local, self.slow()), cuckoo);
         for dock in &self.plan.docks {
             dock.marks(c, &self.limits, unix);
         }
@@ -1296,9 +1463,21 @@ impl Office {
         }
         for w in &order {
             // The chair of who is on the way to it, or who just got up.
-            if let Some(Spot::Desk(i)) = w.spot.filter(|_| !w.path.is_empty()) {
-                let front = if self.plan.faces(i) == 0 { room::front(self.plan.desk(i)) } else { (0, 0, 0, 0) };
-                c.behind(front, |c| room::empty_chair(c, &self.plan, i));
+            match w.spot.filter(|_| !w.path.is_empty()) {
+                Some(Spot::Desk(i)) => {
+                    let front = if self.plan.faces(i) == 0 { room::front(self.plan.desk(i)) } else { (0, 0, 0, 0) };
+                    c.behind(front, |c| room::empty_chair(c, &self.plan, i));
+                }
+                Some(Spot::Sofa(i)) => {
+                    let (x, y) = self.plan.at(Spot::Sofa(i));
+                    c.in_light(|c| match self.plan.rest(i) {
+                        Rest::Tv(_) => room::pouf(c, x, y),
+                        Rest::Solo => room::stool(c, x, y),
+                        Rest::Race => room::race_seat(c, x, y),
+                        _ => {}
+                    });
+                }
+                _ => {}
             }
         }
         // The lane of the robot is in front of the desks and behind the lounge. The cat can be further away.
@@ -1318,11 +1497,11 @@ impl Office {
         }
         for w in &order {
             for f in &w.floats {
-                let (seed, (x, y)) = (hash(&f.intern.id), self.still(f));
+                let (seed, (x, y), (lean, legs)) = (hash(&f.intern.id), self.still(f), self.hangs(f));
                 let key = (seed, x.to_bits(), y.to_bits(), f.seated, f.look.shirt, f.intern.act, f.intern.needs_you);
                 let moves = if f.moves() { self.steps } else { 0 };
-                let swing = self.beat(4.0, seed);
-                c.same(format_args!("intern {key:?} {moves} {swing}"), |c| self.paint_float(c, f));
+                let stir = (f.look.stir.bits(), lean.to_bits(), legs.to_bits());
+                c.same(format_args!("intern {key:?} {moves} {stir:?}"), |c| self.paint_float(c, f));
             }
             self.paint_mood(c, w);
         }
@@ -1345,6 +1524,11 @@ impl Office {
         ((x as f32 / self.plan.zoom) as i32, (y as f32 / self.plan.zoom) as i32)
     }
 
+    /// The time for what moves slowly by itself: see `SMALL_STEPS`.
+    fn slow(&self) -> f64 {
+        (self.steps / SMALL_STEPS * SMALL_STEPS) as f64 / STEPS_PER_SECOND as f64
+    }
+
     /// The clock of everything that always moves. One half of the seeds steps half a second later, so
     /// that not all things change at the same time.
     fn second(&self, seed: u64) -> i64 {
@@ -1359,7 +1543,7 @@ impl Office {
     /// A robot that cleans the floor, and mostly the cat on it.
     fn paint_robot(&self, c: &mut Canvas) {
         let ((x, left), y) = (self.robot(), self.lane() as f32);
-        let x = x as f32 + 9.0;
+        let x = self.whole(x + 9.0);
         c.haze((x - 9.0, y - 0.6, 18.0, 1.8), 0.9, 2.6, 0x90060A14);
         c.in_soft_light(|c| {
             c.fill(&Shape::disc(x, y - 1.4, 10.4, 2.7), 0xFF58646E);
@@ -1373,9 +1557,9 @@ impl Office {
         c.fill(&Shape::disc(if left { x - 8.0 } else { x + 8.0 }, y - 1.2, 0.5, 0.4), 0xFF9BD0B4);
     }
 
-    /// The tail of the cat moves up and down.
+    /// The tail of the cat goes up or down, and rests there.
     fn tail(&self) -> f32 {
-        self.beat(3.0, 0) as f32
+        self.whole(0.5 + drift(self.slow(), 3.4, 5))
     }
 
     /// The cat on the floor: it walks, or it sits next to somebody and looks at you.
@@ -1385,7 +1569,7 @@ impl Office {
         c.in_soft_light(|c| {
             let pen = &mut Pen::new(c, x, y);
             if !self.cat.path.is_empty() || self.cat.seat.is_none() {
-                let step = (self.time as f32 * 9.0).sin();
+                let step = self.cat.step * std::f32::consts::TAU;
                 let way = if self.cat.left { -CAT } else { CAT };
                 props::cat(&mut pen.scale(way, CAT), false, step, self.tail(), self.season);
             } else {
@@ -1398,11 +1582,11 @@ impl Office {
         let seed = hash(&w.person.id);
         // The threads go behind the head, and to the belt: so they do not cross another intern.
         for f in w.floats.iter().filter(|f| f.end.is_none() && !f.seated) {
-            let (x, y) = self.still(f);
-            let from = boss_of(f, w).map(|b| self.still(b)).map_or(w.hand(Style::Studio, x), |b| (b.0, b.1 + 11.0));
+            let to = self.belt(f);
+            let from = boss_of(f, w).map_or(w.hand(Style::Studio, f.x), |b| self.belt(b));
             // Dark against a bright window, and light at night.
             let ink = alpha(mix(0xFFD5D8D0, 0xFF3E4A55, self.sun.light()), 0.85);
-            c.thread(from, (x, y + 11.0), 1.4, 0.45, ink);
+            c.thread(from, to, 1.4, 0.45, ink);
         }
         c.same(format_args!("person {}", self.person_key(w, seed)), |c| self.paint_whole_person(c, w, seed));
     }
@@ -1410,18 +1594,12 @@ impl Office {
     /// All that the picture of somebody depends on.
     fn person_key(&self, w: &Worker, seed: u64) -> u64 {
         let (x, y) = (w.x, w.y);
-        let half_second = |half: bool| if half { (self.time * 2.0) as i64 } else { 0 };
-        let game = match w.spot {
-            Some(Spot::Sofa(i)) => match self.plan.rest(i) {
-                Rest::Pong(half) => Some(self.partner(half, i)),
-                _ => None,
-            },
-            _ => None,
-        };
+        // The ball is a part of who plays at the left, or alone.
+        let game = self.game(w).map(|(game, side)| (side, if game.busy() { self.steps } else { 0 }));
         let key = (
             (self.plans, seed, w.spot, w.view, x.to_bits(), y.to_bits(), w.shirt),
-            (&w.person.state, w.papers, self.second(seed), game, half_second(game.is_some())),
-            if w.path.is_empty() { 0 } else { self.steps },
+            (&w.person.state, w.papers, self.second(seed), game, w.path.is_empty()),
+            (w.look.stir.bits(), w.upright.to_bits(), w.busy.0),
         );
         let team: u64 = team(w).iter().fold(0, |all, f| all.rotate_left(5) ^ self.colour(&f.intern.account) as u64);
         draw::key(format_args!("{key:?} {team}"))
@@ -1437,7 +1615,7 @@ impl Office {
         let desk = (0..self.plan.desks()).find(near).map_or((0, 0, 0, 0), |i| room::front(self.plan.desk(i)));
         let works = w.works();
         c.behind(desk, |c| {
-            c.in_soft_light(|c| if works { self.paint_worker(c, w, seed) } else { self.paint_guest(c, w, seed) });
+            c.in_soft_light(|c| if works { self.paint_worker(c, w) } else { self.paint_guest(c, w, seed) });
         });
         if works {
             self.paint_things(c, w, seed);
@@ -1452,15 +1630,13 @@ impl Office {
         let rest = place.and_then(|s| if let Spot::Sofa(i) = s { Some((i, self.plan.rest(i))) } else { None });
         let free = w.plays();
         let hold = w.holds(seed, Arm::Result);
-        let swing = if rests { 0.0 } else { (self.time as f32 * 9.0).sin() };
+        let game = self.game(w);
         let (pose, arm) = match rest.map(|r| r.1) {
-            None => (Pose::Stand(w.view.min(2), swing), Arm::Down),
+            None => (Pose::Stand(w.view.min(2)), Arm::Down),
             Some(Rest::Chat(_)) if w.naps() => (Pose::Nap, Arm::Down),
-            Some(Rest::Pong(half)) if free => {
-                let t = (self.time * 2.0) as i64;
-                let two = rest.is_some_and(|(i, _)| self.partner(half, i));
-                let hits = if two { t % 8 == if half == Half::Left { 0 } else { 4 } } else { t % 4 == 0 };
-                (Pose::Stand(2, 0.25), Arm::Bat(if hits { 2.0 } else { 0.0 }))
+            Some(Rest::Pong(_)) if free => {
+                let swing = game.map_or(0.0, |(game, side)| game.swing(side) * if side.is_some() { 1.0 } else { 0.4 });
+                (Pose::Stand(2), Arm::Bat(swing))
             }
             Some(rest) => w.sits(rest, hold),
         };
@@ -1475,17 +1651,21 @@ impl Office {
         match rest.map(|r| r.1) {
             Some(Rest::Tv(_)) => room::pouf(c, x, y),
             Some(Rest::Solo) => room::stool(c, x, y),
-            Some(Rest::Pong(half)) if free => {
-                let two = rest.is_some_and(|(i, _)| self.partner(half, i));
-                let (t, side) = ((self.time * 2.0) as i64, if half == Half::Left { 1.0 } else { -1.0 });
-                let at = (t % 8) as i32;
+            Some(Rest::Race) => room::race_seat(c, x, y),
+            Some(Rest::Pong(_)) if free => {
+                let Some((game, side)) = game else { return };
                 // One of the two paints the ball for both: from bat to bat, with a bounce on the table.
-                let ball = match two {
-                    true if side > 0.0 => (12 + at.min(8 - at) * 13, [27, 32, 30, 23, 27, 32, 30, 23][at as usize]),
-                    true => return,
-                    false => (side as i32 * 11, 29 + [0, 5, 7, 5][(t % 4) as usize]),
+                let (at, f) = game.ball();
+                let flies = match side {
+                    Some(0) if f < 0.72 => (12.0 + at * 52.0, arc(27.0, 23.0, 7.0, f / 0.72)),
+                    Some(0) => (12.0 + at * 52.0, arc(23.0, 27.0, 1.2, (f - 0.72) / 0.28)),
+                    Some(_) => return,
+                    None => (11.0, arc(28.0, 28.0, 7.0, f)),
                 };
-                c.fill(&Shape::disc(x + ball.0 as f32, y - ball.1 as f32, 0.9, 0.9), 0xFFDAD9CF);
+                // Between two games it is in the other hand.
+                let k = game.held();
+                let (bx, up) = (flies.0 + (6.8 - flies.0) * k, flies.1 + (22.4 - flies.1) * k + 5.0 * k * (1.0 - k));
+                c.fill(&Shape::disc(x + m * bx, y - up, 0.9, 0.9), 0xFFDAD9CF);
             }
             _ => {}
         }
@@ -1497,39 +1677,30 @@ impl Office {
         self.workers.iter().any(|o| o.spot == Some(Spot::Sofa(other)) && o.plays())
     }
 
-    /// Now and then somebody drinks some coffee. Who thinks forgets it.
-    fn sips(&self, act: Act, seed: u64) -> bool {
-        act != Act::Think && (self.second(seed) + (seed % 211) as i64) % (50 + seed as i64 % 30) < 3
-    }
-
     /// Somebody in the chair at a desk, or out of it when you must come.
-    fn paint_worker(&self, c: &mut Canvas, w: &Worker, seed: u64) {
+    fn paint_worker(&self, c: &mut Canvas, w: &Worker) {
         let (x, y, view) = (w.x, w.y, w.view);
-        let State::Working(act) = w.person.state else {
+        if w.calls() {
             // The chair is pushed away.
-            let dx = [15.0, -12.0, -10.0, 10.0][view as usize];
+            let up = ease(w.upright);
+            let dx = [15.0, -12.0, -10.0, 10.0][view as usize] * up;
             room::chair_foot(c, x + dx, y - 1.0);
             room::chair(c, x + dx, y - 1.0, if matches!(view, 1 | 2) { 2 } else { 3 });
-            let (x, y) = (x + w.aside(self.plan.style).0, y + w.aside(self.plan.style).1);
+            let (x, y) = (x + w.aside(self.plan.style).0 * up, y + w.aside(self.plan.style).1 * up);
             c.haze((x - 4.6, y - 1.0, 9.2, 1.8), 0.9, 2.4, 0x90060A14);
             if view != 0 {
                 // The lamp is behind: the shadow comes to you.
                 let long = [(x - 3.4, y - 1.0), (x + 3.4, y - 1.0), (x + 6.6, y + 17.0), (x - 6.6, y + 17.0)];
                 c.fill(&Shape::poly(&long), Paint::Down(y - 1.0, 0x70060A14, y + 17.0, 0x00060A14));
             }
-            return w.look.paint(&mut Pen::new(c, x, y), Pose::Stand(0, 0.0), Arm::Call);
-        };
-        let arm = match act {
-            Act::Think => Arm::Head,
-            _ if self.sips(act, seed) => Arm::Mug,
-            _ => Arm::Keys,
-        };
+            return w.look.paint(&mut Pen::new(c, x, y), Pose::Stand(0), Arm::Call);
+        }
         room::chair_foot(c, x, y);
         if view != 1 {
             room::chair(c, x, y, view);
         }
         let m = if view == 3 { -1.0 } else { 1.0 };
-        w.look.paint(&mut Pen::new(c, x, y).scale(m, 1.0), Pose::Desk(view.min(2)), arm);
+        w.look.paint(&mut Pen::new(c, x, y).scale(m, 1.0), Pose::Desk(view.min(2)), w.busy.0);
         if view == 1 {
             room::chair(c, x, y, 1);
         }
@@ -1539,7 +1710,7 @@ impl Office {
     fn paint_things(&self, c: &mut Canvas, w: &Worker, seed: u64) {
         let (x, y) = (w.x, w.y);
         let act = if let State::Working(act) = w.person.state { Some(act) } else { None };
-        let sips = act.is_some_and(|a| self.sips(a, seed));
+        let sips = act.is_some() && w.busy.0 == Arm::Mug;
         let team: Vec<Rgb> = team(w).iter().map(|f| tone(self.colour(&f.intern.account))).collect();
         let shirt = w.look.shirt;
         let now = self.second(seed);
@@ -1571,7 +1742,7 @@ impl Office {
         if !w.path.is_empty() {
             return;
         }
-        let (x, y, t) = (w.x, w.y, self.second(0));
+        let (x, y, t) = (w.x, w.y, self.slow());
         let m = if w.view == 3 { -1.0 } else { 1.0 };
         match w.person.state {
             State::Failed => {
@@ -1584,22 +1755,63 @@ impl Office {
                 // On a dark patch: also by day you see them against the carpet.
                 let (left, top) = (x - m * 14.0, y - 41.0);
                 c.haze((left - 5.0, top - 5.0, 10.0, 12.0), 5.0, 9.0, 0x6A101A2C);
+                // Two of them on their way up: each one comes slowly, and goes away in the air.
                 for n in 0..2 {
-                    let (s, k) = (1.35 + n as f32 * 0.65, n as f32);
-                    let (zx, zy) = (left - m * (k * 5.2 - 2.6) - s, top + 3.2 - k * 7.4 - (t % 2) as f32 * 0.6);
+                    let k = (t / 7.0 + n as f64 * 0.5).fract() as f32;
+                    let s = self.whole(1.1 + k * 1.1);
+                    let (zx, zy) = (left - m * (k * 9.0 - 3.6) - s, top + 5.0 - k * 13.0);
+                    let (zx, zy) = (self.whole(zx + 0.5 * (k * 9.0).sin()), self.whole(zy));
                     let z = [(zx, zy), (zx + 2.4 * s, zy), (zx, zy + 2.6 * s), (zx + 2.4 * s, zy + 2.6 * s)];
-                    c.fill(&Shape::line(&z, 0.95), alpha(0xFFE9EEF0, 0.95 - k * 0.15));
+                    let seen = ease(k * 5.0) * ease((1.0 - k) * 4.0);
+                    c.fill(&Shape::line(&z, 0.95), alpha(0xFFE9EEF0, 0.92 * seen));
+                }
+            }
+            State::Done { unread: false } => {
+                // Some music comes out of the piano.
+                let Some(Spot::Sofa(i)) = w.spot.filter(|_| self.plan.style == Style::Studio) else { return };
+                for n in (0..2).filter(|_| self.plan.rest(i) == Rest::Solo) {
+                    let k = (t / 8.0 + n as f64 * 0.42).fract() as f32;
+                    let side = [9.0, -4.0][n] + 1.6 * (k * 7.0 + n as f32).sin();
+                    let (nx, ny) = (self.whole(x + side), self.whole(y - 46.0 - k * 13.0));
+                    let ink = alpha(0xFFE9E2D2, 0.62 * ease(k * 5.0) * ease((1.0 - k) * 2.4));
+                    c.fill(&Shape::disc(nx, ny, 1.25, 0.95), ink);
+                    c.fill(&Shape::curve(&[(nx + 1.0, ny), (nx + 1.0, ny - 5.0), (nx + 2.8, ny - 3.4)], 0.5), ink);
                 }
             }
             _ => {}
         }
     }
 
-    /// Where an intern is on the picture, on whole pixels.
+    /// In steps that the eye does not see, so that what moves slowly is not in each picture a new one.
+    fn whole(&self, v: f32) -> f32 {
+        let steps = self.plan.fine * 4.0;
+        (v * steps).round() / steps
+    }
+
+    /// Where an intern is on the picture.
     fn still(&self, f: &Float) -> (f32, f32) {
-        let whole = |v: f32| (v * self.plan.fine).round() / self.plan.fine;
-        let (x, y) = if f.seated { (f.x, f.y) } else { f.shown };
-        (whole(x), whole(y))
+        if f.seated { (f.x, f.y) } else { (self.whole(f.x), self.whole(f.y)) }
+    }
+
+    /// How an intern hangs on its balloon: the angle of all of it, and that of its legs. They come after it.
+    fn hangs(&self, f: &Float) -> (f32, f32) {
+        let seed = hash(&f.intern.id);
+        let t = (self.slow() * 0.75 + (seed % 100) as f64) % std::f64::consts::TAU;
+        let (lean, legs) = match f.end {
+            _ if f.seated => (0.0, 0.0),
+            Some((_, t)) => (0.0, 0.12 * (t * 19.0).sin()),
+            None => {
+                let lean = (f.vx * 0.006).clamp(-0.24, 0.24);
+                (lean + 0.030 * (t as f32).sin(), lean * 0.8 + 0.02 + 0.075 * (t as f32 - 0.9).sin())
+            }
+        };
+        (self.whole(lean * 14.0) / 14.0, self.whole(legs * 10.0) / 10.0)
+    }
+
+    /// Where the thread is tied to an intern on a balloon.
+    fn belt(&self, f: &Float) -> (f32, f32) {
+        let ((x, y), (sin, cos)) = (self.still(f), self.hangs(f).0.sin_cos());
+        (x - HOLD + HOLD * cos - 13.0 * sin, y - 2.0 + HOLD * sin + 13.0 * cos)
     }
 
     fn paint_float(&self, c: &mut Canvas, f: &Float) {
@@ -1608,7 +1820,7 @@ impl Office {
             c.shine((x, y), (9.0, 9.0), room::AMBER, 0.45);
             c.fill(&Shape::disc(x, y, 1.7, 1.7), Canvas::CALL);
         };
-        let paper = matches!(f.intern.act, Act::Web | Act::Files | Act::Clean);
+        let paper = on_paper(f.intern.act);
         if f.seated {
             c.in_soft_light(|c| {
                 f.look.at_bench(&mut Pen::new(c, x, y + 0.6).scale(0.72, 0.72), hash(&f.intern.id) >> 20)
@@ -1640,7 +1852,7 @@ impl Office {
             }
             return;
         }
-        let seed = hash(&f.intern.id);
+        let (lean, legs) = self.hangs(f);
         let failed = matches!(f.end, Some((false, _)));
         let colour = if failed { 0xFF7D858E } else { shirt };
         let knot = (x - HOLD, y - 5.0);
@@ -1657,17 +1869,21 @@ impl Office {
             _ => {
                 let grown = 1.2 * if f.end.is_none() { (f.age * 2.0).min(1.0) } else { 1.0 };
                 c.in_soft_light(|c| {
-                    c.fill(&Shape::line(&[(x - HOLD, y - 2.0), knot], 0.4), 0xFFC4C8C4);
-                    balloon(&mut Pen::new(c, knot.0, knot.1).scale(grown, grown), colour);
+                    let pen = &mut Pen::new(c, x, y);
+                    let pen = &mut pen.turn((-HOLD, -2.0), lean);
+                    pen.fill(Shape::line(&[(-HOLD, -2.0), (-HOLD, -5.0)], 0.4), 0xFFC4C8C4);
+                    let pen = &mut pen.shift(-HOLD, -5.0);
+                    balloon(&mut pen.scale(grown, grown), colour);
                 });
             }
         }
-        let swing = if f.end.is_some() { self.beat(0.1, seed) } else { self.beat(4.0, seed) };
         c.in_soft_light(|c| {
-            let pen = &mut Pen::new(c, x, y + 20.0);
+            let pen = &mut Pen::new(c, x, y);
+            let pen = &mut pen.turn((-HOLD, -2.0), lean);
+            let pen = &mut pen.shift(0.0, 20.0);
             let pen = &mut pen.scale(0.56, 0.56);
-            f.look.aloft(pen, 0.10 - 0.16 * swing as f32);
-            if f.end.is_none() && !matches!(f.intern.act, Act::Think | Act::Meet | Act::Wait) {
+            f.look.aloft(pen, legs);
+            if f.end.is_none() && has_work(f.intern.act) {
                 // What it works on, in its free arm.
                 let (sheet, line) = if paper { (0xFFCDCCC2, 0xFF8A9296) } else { (0xFF8B98A2, 0xFF5B6874) };
                 pen.fill(Shape::round(0.6, -25.4, 8.2, 6.8, 0.6), sheet);
@@ -1836,6 +2052,21 @@ const CAT: f32 = 1.22;
 const PARTY: f32 = 1.6;
 const CONFETTI: [Rgb; 5] = [0xFFB5654F, 0xFFC9A36A, 0xFF6F9A84, 0xFF6C8FB0, 0xFFD9D5C8];
 
+/// Now and then somebody drinks some coffee.
+fn sips(time: f64, seed: u64) -> bool {
+    (time + (seed % 211) as f64) % (50 + seed % 30) as f64 <= 3.0
+}
+
+/// Does an intern read this, or has it a screen?
+fn on_paper(act: Act) -> bool {
+    matches!(act, Act::Web | Act::Files | Act::Clean)
+}
+
+/// Has it something in its hands?
+fn has_work(act: Act) -> bool {
+    !matches!(act, Act::Think | Act::Meet | Act::Wait)
+}
+
 fn doing(act: Act) -> &'static str {
     match act {
         Act::Shell => "Runs a command",
@@ -1926,8 +2157,6 @@ fn sync_floats(w: &mut Worker, accounts: &HashMap<String, Account>, opened: bool
                 y,
                 vx: 0.0,
                 vy: 0.0,
-                shown: (x, y),
-                ended: 0.0,
                 age,
                 end: None,
             });
@@ -2728,7 +2957,6 @@ mod tests {
             o.set_style(style);
             assert_eq!((o.plan.style, who(&o)), (style, before.clone()));
             assert!(o.workers.iter().all(|w| w.path.is_empty() && (w.x, w.y) == o.plan.at(w.spot.unwrap())));
-            assert!(o.workers.iter().flat_map(|w| &w.floats).all(|f| f.shown == (f.x, f.y)));
             o.paint(&mut c, now);
             assert_eq!((o.pixels.is_some(), o.room.w > 1), (style == Style::Pixel, style != Style::Pixel));
             // On a new canvas it is the same.

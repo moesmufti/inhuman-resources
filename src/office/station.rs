@@ -673,6 +673,7 @@ fn lounge(c: &mut Canvas, p: &Plan, s: Skin, (used, naps): (&[Spot], &[Spot])) {
             Rest::Sofa if naps.contains(&Spot::Sofa(i)) => {}
             Rest::Sofa => things::sofa(c, x, y),
             Rest::Tv(_) if free => things::pouf(c, at.0, y),
+            Rest::Race if free => room::race_seat(c, at.0, y),
             Rest::Chat(half) if free => things::armchair(c, s, at.0, y, if half == Half::Left { 1.0 } else { -1.0 }),
             _ => {}
         }
@@ -717,13 +718,11 @@ impl Office {
     /// All that can change without a new room.
     pub(super) fn paint_station(&self, c: &mut Canvas, unix: i64, local: i64) {
         let (p, s) = (&self.plan, Skin(self.sun.light()));
-        let (plans, second, since) = (self.plans, self.second(0), unix - self.routine);
-        let probe = (0..CUCKOO).contains(&since).then_some(since);
-        let (season, day) = (self.season, s.0);
-        let (plays, calls) = (&self.plays, &self.calls);
-        c.same(format_args!("alive {plans} {season:?} {day} {local} {second} {probe:?} {plays:?} {calls:?}"), |c| {
-            self.alive(c, (local, second), probe);
-        });
+        let (since, day) = (unix - self.routine, s.0);
+        // A part of a second more, or it would go in steps.
+        let part = (self.slow() - self.turned).clamp(0.0, 1.0) as f32;
+        let since = (0..CUCKOO).contains(&since).then_some(since as f32 + part);
+        self.alive(c, (local, self.slow()), since);
         for dock in &p.docks {
             dock.marks(c, &self.limits, unix);
         }
@@ -747,6 +746,7 @@ impl Office {
                     c.in_light(|c| match p.rest(i) {
                         Rest::Chat(half) => things::armchair(c, s, x, y, if half == Half::Left { 1.0 } else { -1.0 }),
                         Rest::Tv(_) => things::pouf(c, x, y),
+                        Rest::Race => room::race_seat(c, x, y),
                         _ => {}
                     });
                 }
@@ -772,7 +772,7 @@ impl Office {
             for f in w.floats.iter().filter(|f| f.seated) {
                 let (seed, (x, y)) = (hash(&f.intern.id), self.still(f));
                 let key = (seed, x.to_bits(), y.to_bits(), f.look.shirt, f.intern.act, f.intern.needs_you);
-                c.same(format_args!("bench {key:?} {day}"), |c| self.at_bench(c, s, f));
+                c.same(format_args!("bench {key:?} {day} {}", f.look.stir.bits()), |c| self.at_bench(c, s, f));
             }
         }
         for (t, (x, y)) in self.workers.iter().filter_map(|w| w.party) {
@@ -792,7 +792,7 @@ impl Office {
     }
 
     /// The parts of the station that move by themselves. `t` counts seconds.
-    fn alive(&self, c: &mut Canvas, (local, t): (i64, i64), probe: Option<i64>) {
+    fn alive(&self, c: &mut Canvas, (local, t): (i64, f64), probe: Option<f32>) {
         let (p, season) = (&self.plan, self.season);
         let floor = p.row(0) as f32;
         // Below the wire of a feast.
@@ -803,11 +803,11 @@ impl Office {
             for (n, colour) in falls.iter().cycle().take(14).enumerate() {
                 let h = hash(&format!("flake {n}"));
                 let wide = p.w as i64 + 20;
-                let x = ((h % wide as u64) as i64 * 4 + t * (2 + n as i64 % 3)) % (wide * 4);
+                let x = ((h % wide as u64) as f64 + t * (2 + n % 3) as f64 / 4.0) % wide as f64;
                 let y = top
                     + ((h >> 16) % 1000) as f32 / 1000.0 * (low - top)
-                    + ((t + n as i64) % 6 - 3).abs() as f32 * 0.3;
-                let x = x as f32 / 4.0 - 10.0;
+                    + screen::to_and_fro(t * 0.6 + n as f64, 3.0) * 0.4;
+                let (x, y) = (self.whole(x as f32 - 10.0), self.whole(y));
                 c.in_soft_light(|c| {
                     // A crystal, large enough that it is no star.
                     let r = 1.3 + (h >> 40) as f32 % 3.0 * 0.3;
@@ -819,17 +819,17 @@ impl Office {
             }
             if let Some(age) = probe {
                 // It comes out of its hatch, looks around, and goes back in the last seconds.
-                let out = smooth(age as f32 / 6.0) * smooth((CUCKOO - 1 - age) as f32 / 6.0);
+                let out = smooth(age / 6.0) * smooth((CUCKOO as f32 - 1.0 - age) / 6.0);
                 let (x, y) = launcher(p);
-                let y = y + out * 3.0 + if t % 4 < 2 { 0.0 } else { 0.5 };
+                let (out, y) = (self.whole(out * 28.0), self.whole(y + out * 3.0 + 0.25 * drift(t, 3.0, 9)));
                 // It is behind its hatch until it is out of the mouth, which is at the left.
                 c.behind((x as i32 - 4, y as i32 - 12, 40, 24), |c| {
-                    c.in_soft_light(|c| things::probe(&mut Pen::new(c, x + 10.0 - out * 28.0, y)));
+                    c.in_soft_light(|c| things::probe(&mut Pen::new(c, x + 10.0 - out, y)));
                 });
             }
         });
         if season == Season::NewYear && Sun::at(local).light() < 0.3 {
-            self.fireworks(c, t);
+            self.fireworks(c, t as i64);
         }
         things::clock_hands(c, TUNNEL, clock(p), local);
         let local = (season, crate::season::drinks(local));
@@ -840,16 +840,16 @@ impl Office {
                 // What comes off the flowers or the plant stays in the air around it.
                 first = false;
                 for (n, colour) in season.falls().iter().cycle().take(6).enumerate() {
-                    let (h, slow) = (hash(&format!("petal {n}")), t / 3 + n as i64 * 2);
-                    let turn = (n as f32 * 60.0 + (h % 40) as f32 + slow as f32 * 7.0).to_radians();
-                    let far = 11.0 + (h >> 8) as f32 % 60.0 / 10.0 + screen::bounce(slow, 8) * 0.25;
+                    let (h, slow) = (hash(&format!("petal {n}")), t / 3.0 + n as f64 * 2.0);
+                    let turn = self.whole(((n * 60) as f64 + (h % 40) as f64 + slow * 7.0).to_radians() as f32 * 2.0) / 2.0;
+                    let far = 11.0 + (h >> 8) as f32 % 60.0 / 10.0 + self.whole(screen::to_and_fro(slow, 8.0) * 0.25);
                     let at = (x + 4.0 + (n as f32 * 1.05).cos() * far, y - 24.0 + (n as f32 * 1.05).sin() * far * 0.9);
                     c.in_soft_light(|c| things::petal(&mut Pen::new(c, at.0, at.1).turn((0.0, 0.0), turn), *colour));
                 }
             }
             match extra {
                 Extra::Tank => things::fish(c, x, y, t),
-                Extra::Tv if on => extra.alive(c, x, y, t),
+                Extra::Tv | Extra::Race if on => extra.alive(c, x, y, t),
                 _ => {}
             }
         }
@@ -892,7 +892,7 @@ impl Office {
             // The boss can be on the way to another deck.
             let team = |w: &Worker| -> Vec<usize> {
                 (0..w.floats.len())
-                    .filter(|n| !w.floats[*n].seated && row_of(p, w.floats[*n].shown.1) == Some(floor))
+                    .filter(|n| !w.floats[*n].seated && row_of(p, w.floats[*n].y) == Some(floor))
                     .collect()
             };
             let here = |w: &&&Worker| !team(w).is_empty();
@@ -901,14 +901,16 @@ impl Office {
             }
             behind_all(c, &before_glass(p, floor, &self.calls), |c| {
                 for w in order.iter().filter(here) {
-                    let floats = team(w).iter().map(|n| &w.floats[*n]).fold(0_u64, |all, f| {
+                    // Also who is not in front of this floor: a line can go to its hand.
+                    let floats = w.floats.iter().fold(0_u64, |all, f| {
                         let (seed, (x, y)) = (hash(&f.intern.id), self.still(f));
-                        let end = f.end.map(|e| (e.0, f.ended.to_bits()));
+                        let end = f.end.map(|e| (e.0, e.1.to_bits()));
                         let key = (seed, x.to_bits(), y.to_bits(), f.look.shirt, f.intern.act, f.intern.needs_you, end);
-                        all.rotate_left(7) ^ hash(&format!("{key:?} {:?} {}", self.drift(f), f.age.min(1.0)))
+                        let stir = f.look.stir.bits();
+                        all.rotate_left(7) ^ draw::key(format_args!("{key:?} {:?} {} {stir}", self.drift(f), f.age.min(1.0)))
                     });
                     let at = (w.works(), w.calls(), w.view, w.x.to_bits(), w.y.to_bits(), w.ring, self.sun);
-                    c.same(format_args!("outside {floats} {at:?}"), |c| self.paint_team(c, w, &team(w)));
+                    c.same(format_args!("outside {floor:?} {floats} {at:?}"), |c| self.paint_team(c, w, &team(w)));
                 }
             });
         }
@@ -935,13 +937,15 @@ impl Office {
         let boss = self.workers.iter().find(mine);
         let leads = boss.is_some_and(|w| w.floats.iter().any(|o| o.intern.boss.as_ref() == Some(&f.intern.id)));
         let m = if leads || f.x < boss.map_or(0.0, |w| w.x) { 1.0 } else { -1.0 };
-        let lost = if let Some((false, _)) = f.end { f.ended * 0.16 } else { 0.0 };
-        (m, ((seed >> 9) % 100) as f32 / 100.0 * 0.6 - 0.3 + 0.04 * (f.shown.1 * 0.9).sin() + lost)
+        let lost = if let Some((false, t)) = f.end { t * 0.16 } else { 0.0 };
+        // Slowly to one side and back, each at its own moment.
+        let t = (self.slow() * 0.31 + (seed % 100) as f64) % std::f64::consts::TAU;
+        (m, ((seed >> 9) % 100) as f32 / 100.0 * 0.6 - 0.3 + self.whole(1.3 * t.sin() as f32) / 16.0 + lost)
     }
 
     /// The clip on its belt at the side of `to`, and the way of its line from there.
     fn clip(&self, f: &Float, to: (f32, f32)) -> [(f32, f32); 2] {
-        let side = if to.0 < f.shown.0 { -1.0 } else { 1.0 } * self.drift(f).0;
+        let side = if to.0 < self.still(f).0 { -1.0 } else { 1.0 } * self.drift(f).0;
         [(CLIP.0 * side, CLIP.1), ((CLIP.0 + 4.6) * side, CLIP.1 + 3.4)].map(|at| self.on_suit(f, at))
     }
 
@@ -964,7 +968,7 @@ impl Office {
             let ((x, y), (m, turn)) = (self.still(f), self.drift(f));
             let small = match f.end {
                 // Farther and farther away.
-                Some((false, _)) => 1.0 - 0.62 * f.ended / LOST,
+                Some((false, t)) => 1.0 - 0.62 * t / LOST,
                 Some((true, _)) => ((hole.0 - x).hypot(hole.1 - y) / 26.0).clamp(0.12, 1.0),
                 None => (f.age * 1.4).clamp(0.12, 1.0),
             };
@@ -1006,7 +1010,7 @@ impl Office {
                 c.fill(&Shape::disc(x + 8.0, y - 9.0, 1.8, 1.8), Canvas::CALL);
             }
         }
-        if holds(w) && row_of(&self.plan, hole.1) == team().next().and_then(|f| row_of(&self.plan, f.shown.1)) {
+        if holds(w) && row_of(&self.plan, hole.1) == team().next().and_then(|f| row_of(&self.plan, f.y)) {
             c.in_light(|c| things::port(c, hole));
         }
     }
@@ -1022,7 +1026,9 @@ impl Office {
 
     fn paint_whole(&self, c: &mut Canvas, w: &Worker) {
         let seed = hash(&w.person.id);
-        let key = (self.person_key(w, seed), holds(w), self.sun);
+        // The stones above who failed always fall.
+        let falls = if w.path.is_empty() && w.person.state == State::Failed { self.steps / SMALL_STEPS } else { 0 };
+        let key = (self.person_key(w, seed), holds(w), self.sun, self.drinks, falls);
         c.same(format_args!("crew {key:?}"), |c| {
             let (x, y) = (w.x, w.y);
             // Who is behind a desk: the desk stays in front of the person.
@@ -1034,7 +1040,7 @@ impl Office {
             c.behind(desk, |c| {
                 c.in_soft_light(|c| match w.works() {
                     true if w.calls() => self.caller(c, w),
-                    true => self.at_panel(c, w, seed),
+                    true => self.at_panel(c, w),
                     false => self.guest(c, w, seed),
                 });
             });
@@ -1068,8 +1074,8 @@ impl Office {
 
     /// Who needs you: before the open airlock.
     fn caller(&self, c: &mut Canvas, w: &Worker) {
-        let (dx, dy) = w.aside(Style::Station);
-        let (x, y) = (w.x + dx, w.y + dy);
+        let ((dx, dy), up) = (w.aside(Style::Station), ease(w.upright));
+        let (x, y) = (w.x + dx * up, w.y + dy * up);
         // The light is behind: the shadow comes to you.
         let long = [(x - 3.6, y - 1.0), (x + 3.6, y - 1.0), (x + 5.0, y + 4.6), (x - 5.0, y + 4.6)];
         c.fill(&Shape::poly(&long), Paint::Down(y - 1.0, 0x80060A14, y + 4.6, 0x10060A14));
@@ -1077,21 +1083,15 @@ impl Office {
         // A dark line around it, so that no colour of a sweater goes away in the light.
         c.flat = Some(0xFF5E3D1C);
         for (dx, dy) in [(-0.4, 0.0), (0.4, 0.0), (0.0, -0.4)] {
-            w.look.paint(&mut Pen::new(c, x + dx, y + dy), Pose::Stand(0, 0.0), Arm::Call);
+            w.look.paint(&mut Pen::new(c, x + dx, y + dy), Pose::Stand(0), Arm::Call);
         }
         c.flat = None;
-        w.look.paint(&mut Pen::new(c, x, y), Pose::Stand(0, 0.0), Arm::Call);
+        w.look.paint(&mut Pen::new(c, x, y), Pose::Stand(0), Arm::Call);
     }
 
-    fn at_panel(&self, c: &mut Canvas, w: &Worker, seed: u64) {
+    fn at_panel(&self, c: &mut Canvas, w: &Worker) {
         let (x, y, view) = (w.x, w.y, w.view);
-        let State::Working(act) = w.person.state else { return };
-        let arm = match act {
-            _ if holds(w) => Arm::Hold,
-            Act::Think => Arm::Head,
-            _ if self.sips(act, seed) => Arm::Mug,
-            _ => Arm::Keys,
-        };
+        let arm = w.busy.0;
         let m = if view == 3 { -1.0 } else { 1.0 };
         room::chair_foot(c, x, y);
         things::with_edge(c, self.edge(), 0.2, |c, dx, dy| {
@@ -1124,7 +1124,7 @@ impl Office {
             return things::with_edge(c, self.edge(), 0.2, |c, dx, dy| {
                 let p = &mut Pen::new(c, x + dx, y - 3.0 + dy);
                 if w.view < 2 {
-                    w.look.paint(p, Pose::Stand(w.view, 0.0), Arm::Down);
+                    w.look.paint(p, Pose::Stand(w.view), Arm::Down);
                 } else {
                     w.look.flies(&mut p.scale(m, 1.0).turn((0.0, -18.0), 0.5), Arm::Down);
                 }
@@ -1151,10 +1151,9 @@ impl Office {
             };
         }
         let (pose, arm) = match rest {
-            Rest::Solo if free => return self.player(c, w, m, None),
-            Rest::Pong(half) if free => return self.player(c, w, m, Some((half, self.partner(half, i)))),
+            Rest::Solo | Rest::Pong(_) if free => return self.player(c, w, m),
             // This one only had no better place.
-            Rest::Solo => (Pose::Stand(2, 0.0), w.holds(seed, Arm::Flag)),
+            Rest::Solo => (Pose::Stand(2), w.holds(seed, Arm::Flag)),
             _ => w.sits(rest, w.holds(seed, Arm::Flag)),
         };
         match pose {
@@ -1168,42 +1167,43 @@ impl Office {
         match w.person.state {
             State::Failed => {
                 let aside = if matches!(rest, Rest::Tv(_)) { 7.0 } else { 2.0 };
-                things::meteors(c, skin, (x + m * aside, y), matches!(pose, Pose::Stand(..)), self.second(seed));
+                things::meteors(c, skin, (x + m * aside, y), matches!(pose, Pose::Stand(..)), self.slow());
             }
             // Just back: the helmet is off.
             State::Done { unread: true } if rest == Rest::Sofa => things::helmet(&mut Pen::new(c, x - 13.0, y - 16.4)),
             _ => {}
         }
-        if matches!(rest, Rest::Tv(_)) {
-            things::pouf(c, x, y);
+        match rest {
+            Rest::Tv(_) => things::pouf(c, x, y),
+            Rest::Race => room::race_seat(c, x, y),
+            _ => {}
         }
     }
 
-    /// Ping-pong without weight. `two`: at which end of the table, and if there is somebody at the other end.
-    fn player(&self, c: &mut Canvas, w: &Worker, m: f32, two: Option<(Half, bool)>) {
-        // Two people play a bit faster than one.
-        let t = if two.is_some() { (self.time * 2.0) as i64 } else { self.second(hash(&w.person.id)) };
-        let (x, y) = (w.x, w.y - 9.0);
+    /// Ping-pong without weight.
+    fn player(&self, c: &mut Canvas, w: &Worker, m: f32) {
+        let Some((game, side)) = self.game(w) else { return };
+        let (x, y) = (w.x, w.y - 9.0 - w.look.stir.breath);
         // Its shadow says how high it is.
         c.haze((x - 9.0, w.y - 2.0, 15.0, 1.4), 0.7, 3.0, 0x70060A14);
-        let hits = match two {
-            Some((Half::Right, true)) => t % 8 == 4,
-            Some((_, true)) => t % 8 == 0,
-            _ => t % 4 == 0,
-        };
+        let swing = game.swing(side);
         things::with_edge(c, self.edge(), 0.2, |c, dx, dy| {
             let p = &mut Pen::new(c, x - m * 3.0 + dx, y + dy);
             let p = &mut p.scale(m, 1.0);
-            w.look.flies(&mut p.turn((0.0, -18.0), 0.72), Arm::Bat(if hits { 2.0 } else { 0.0 }));
+            w.look.flies(&mut p.turn((0.0, -18.0), 0.72 + 0.04 * swing), Arm::Bat(swing));
         });
-        let (bx, up) = match two {
-            // One of the two paints the ball for both. Nothing pulls it down: it goes straight on.
-            Some((Half::Right, true)) => return,
-            Some((Half::Left, true)) => (15.0 + (t % 8).min(8 - t % 8) as f32 * 11.4, 31.0 - (t % 8 % 4) as f32 * 0.8),
-            _ => ([15.0, 25.0, 34.0, 24.0][(t % 4) as usize], [31.0, 33.0, 34.0, 31.6][(t % 4) as usize]),
+        // One of the two paints the ball for both. Nothing pulls it down: it goes straight on. Who is alone
+        // gets it back from the wall.
+        let (at, f) = game.ball();
+        let (bx, up) = match side {
+            Some(0) => (15.0 + at * 45.6, 31.0),
+            Some(_) => return,
+            None => (15.0 + 19.0 * (1.0 - (2.0 * f - 1.0).abs()), 31.0 + 3.0 * (1.0 - (2.0 * f - 1.0).abs())),
         };
-        c.fill(&Shape::disc(w.x + m * bx, w.y - up, 1.1, 1.1), 0xFFF3F4EE);
-        c.fill(&Shape::disc(w.x + m * bx + 0.3, w.y - up + 0.4, 0.7, 0.6), 0x4035506A);
+        // Between two games it hangs in the air, at the bat.
+        let (x, y) = (w.x + m * bx, w.y - up);
+        c.fill(&Shape::disc(x, y, 1.1, 1.1), 0xFFF3F4EE);
+        c.fill(&Shape::disc(x + m * 0.3, y + 0.4, 0.7, 0.6), 0x4035506A);
     }
 
     // ── The cat ─────────────────────────────────────────────────
@@ -1215,9 +1215,9 @@ impl Office {
 
     /// A small drone that looks after the floor, and mostly the cat on it.
     fn paint_drone(&self, c: &mut Canvas, s: Skin) {
-        let ((x, left), y) = (self.robot(), self.lane() as f32 - 5.0 - self.beat(2.0, 1) as f32 * 0.5);
+        let ((x, left), y) = (self.robot(), self.lane() as f32 - 5.0 + self.whole(0.35 * drift(self.slow(), 2.6, 1)));
         let deck = self.lane() as f32 - 0.6;
-        let (x, m) = (x as f32 + 9.0, if left { -1.0 } else { 1.0 });
+        let (x, m) = (self.whole(x + 9.0), if left { -1.0 } else { 1.0 });
         c.haze((x - 9.0, deck, 18.0, 1.2), 0.6, 1.6, 0x80060A14);
         c.in_soft_light(|c| {
             things::drone(c, s, x, y);
@@ -1271,6 +1271,6 @@ impl Office {
 }
 
 /// Does it hold the line of somebody outside?
-fn holds(w: &Worker) -> bool {
+pub fn holds(w: &Worker) -> bool {
     w.works() && w.floats.iter().any(|f| f.end.is_none() && !f.seated)
 }

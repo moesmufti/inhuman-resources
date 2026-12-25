@@ -28,7 +28,8 @@ Mac and turns it into an office that you understand from the corner of your eye:
 - **Who needs you.** It is the only bright thing in the room.
 - **Who is done**, and if you read the result already.
 
-No labels, no dashboard, no charts. And it is calm on purpose: nothing blinks.
+No labels, no dashboard, no charts. And it is calm on purpose: people type, breathe and take a sip of coffee,
+but nothing blinks and nothing jumps.
 
 ## Start in one minute
 
@@ -77,7 +78,7 @@ T3 Code opens that thread: also the shortest way to who needs you.
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/break.png" width="120" alt=""></td>
-<td><b>Done, and you read it.</b> Free time: ping-pong, the piano, the television, the fish or the coffee.</td>
+<td><b>Done, and you read it.</b> Free time: ping-pong, the piano, a racing simulator, the television, the fish or the coffee.</td>
 </tr>
 <tr>
 <td width="190" align="center"><img src="assets/readme/failed.png" width="95" alt=""></td>
@@ -194,8 +195,7 @@ The cat has a hat for most of them.
 Choose `Studio`, `Pixel Art` or `Space Station` in the menu `Style`. Press `s` (or ⌘S) for the next one.
 The same people do the same things in each of them. The office keeps your choice.
 
-**Pixel** is the same office in pixel art, with an arcade and a driving simulator in the place of the piano
-and the fish. Each picture on this page means the same there.
+**Pixel** is the same office in pixel art, with the racing simulator in the place of the piano, and an arcade. Each picture on this page means the same there.
 
 <img src="assets/readme/pixel.png" width="800" alt="The same office in pixel art">
 
@@ -262,10 +262,10 @@ So you see from the sofa if somebody needs you.
 - It takes titles, states and kinds of activity. It does not use the text of prompts, commands,
   files or answers.
 - It is light: about 30 MB of memory in the pixel style and 60 MB in the other two (more in a large
-  window, and for a moment when it reads a large token count), and 1 to 2% of one processor core while
-  agents work. It paints only what changed: 30 times per second when somebody walks or a balloon comes
-  or goes, 2 times per second in a calm office (4 with the mouse in the window), and never when nobody
-  can see the window.
+  window, and for a moment when it reads a large token count), and 3 to 5% of one processor core while
+  agents work. It paints only what changed: 30 times per second when somebody walks or plays, or a balloon comes
+  or goes, at most 10 times per second when people only sit and work, and never when nobody can see the
+  window.
 - The lock screen: macOS has no public call to show a window there. `src/lock.rs` uses private
   calls of the window server. When an update of macOS removes a call, the lock screen stays as it
   is.
@@ -294,7 +294,7 @@ So you see from the sofa if somebody needs you.
 
 ## Change it
 
-The program is small: about 17,000 lines of Rust with its tests, and SQLite and macOS do the rest. `AGENTS.md` has
+The program is small: about 18,000 lines of Rust with its tests, and SQLite and macOS do the rest. `AGENTS.md` has
 the rules of the house, for people and for agents.
 
 | File | Content |
@@ -310,6 +310,7 @@ the rules of the house, for people and for agents.
 | `src/screen.rs` | What the monitors show |
 | `src/props.rs` | Things on the desks, and the cat |
 | `src/people.rs` | How people look, and how they sit and walk |
+| `src/motion.rs` | Small movement: a breath, a step, typing, a game of ping-pong |
 | `src/draw.rs` | Shapes, light and the cards |
 | `src/font.rs` | The letters |
 | `src/pages.rs` | The picture in memory that macOS shows |

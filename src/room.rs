@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use crate::draw::{Canvas, Light, Paint, Pen, Rgb, Shape, alpha, hash, hi, lo, mix, tone};
 use crate::feed::{Act, Limit};
+use crate::motion::{drift, ease};
 use crate::office::{CORRIDOR, Half, Plan, Rest, Spot};
 use crate::season::{self, Season};
 use crate::tokens::Tokens;
@@ -323,7 +324,7 @@ pub fn ground_shadow(c: &mut Canvas, x: f32, y: f32, half: f32) {
 
 /// The parts of the room that move by themselves. `t` counts seconds. A game without players is off.
 /// `cuckoo`: a routine just started.
-pub fn alive(c: &mut Canvas, p: &Plan, season: Season, plays: &[Spot], (local, t): (i64, i64), cuckoo: bool) {
+pub fn alive(c: &mut Canvas, p: &Plan, season: Season, plays: &[Spot], (local, t): (i64, f64), cuckoo: bool) {
     let (end, glass, inside) = (p.floor() as f32 - LOW, panes(p), indoors(p, season));
     // Outside: not in front of a frame, or of a thing in the room.
     let outside = |x: f32, y: f32| {
@@ -334,9 +335,12 @@ pub fn alive(c: &mut Canvas, p: &Plan, season: Season, plays: &[Spot], (local, t
     let falls = season.falls();
     for (n, colour) in falls.iter().cycle().take(if season.snows() { 70 } else { 14 }).enumerate() {
         let h = hash(&format!("flake {n}"));
-        let high = (end - WIN_TOP) as i64;
-        let down = (t / (1 + n as i64 % 2) + (h >> 16) as i64 % high) % high;
-        let (x, y) = ((h % p.w as u64) as f32 + ((t / 4 + n as i64) % 2) as f32, WIN_TOP + down as f32);
+        let (high, near) = ((end - WIN_TOP) as f64, n % 3);
+        // What is near falls faster, and all of it goes a bit from side to side.
+        let down = (t * [2.6, 1.7, 1.1][near] + (h >> 16) as f64 % high) % high;
+        let aside = ((t * 0.4 + n as f64) % std::f64::consts::TAU).sin() as f32 * 1.2;
+        let fine = |v: f32| (v * c.fine * 3.0).round() / (c.fine * 3.0);
+        let (x, y) = (fine((h % p.w as u64) as f32 + aside), fine(WIN_TOP + down as f32));
         if outside(x, y) {
             let (rx, ry) = if season.snows() { (0.55, 0.55) } else { (0.95, 0.6) };
             c.in_soft_light(|c| c.fill(&Shape::disc(x, y, rx, ry), alpha(*colour, 0.75)));
@@ -344,6 +348,7 @@ pub fn alive(c: &mut Canvas, p: &Plan, season: Season, plays: &[Spot], (local, t
     }
     if season == Season::NewYear && Sun::at(local).light() < 0.3 {
         // One rocket at a time above each part of the city: it opens slowly and it fades.
+        let t = t as i64;
         for i in 0..p.w as i64 / 90 {
             let (turn, age) = ((t + i * 5) / 9, (t + i * 5) % 9);
             let h = hash(&format!("rocket {i} {turn}"));
@@ -370,7 +375,7 @@ pub fn alive(c: &mut Canvas, p: &Plan, season: Season, plays: &[Spot], (local, t
             }
         }
     }
-    clock_hands(c, p.pier(), local, cuckoo.then_some((t % 2) as f32));
+    clock_hands(c, p.pier(), local, cuckoo.then_some(0.5 + 0.5 * drift(t, 1.6, 3)));
     for (extra, x, y, _) in things(p, (season, season::drinks(local)), plays).filter(|e| e.3) {
         extra.alive(c, x as f32, y as f32, t);
     }
@@ -1227,6 +1232,7 @@ fn lounge(c: &mut Canvas, p: &Plan, used: &[Spot]) {
             }
             Rest::Tv(_) if !used.contains(&Spot::Sofa(i)) => pouf(c, px, y),
             Rest::Solo if !used.contains(&Spot::Sofa(i)) => stool(c, px, y),
+            Rest::Race if !used.contains(&Spot::Sofa(i)) => race_seat(c, px, y),
             _ => {}
         }
     }
@@ -1373,6 +1379,28 @@ pub fn stool(c: &mut Canvas, x: f32, y: f32) {
     c.fill(&Shape::round(x - 8.6, y - 11.4, 17.2, 3.6, 1.4), Paint::Down(y - 11.4, 0xFF6A4A40, y - 7.8, 0xFF33262A));
 }
 
+/// The seat of the driving simulator, from behind.
+pub fn race_seat(c: &mut Canvas, x: f32, y: f32) {
+    ground_shadow(c, x, y, 8.0);
+    c.fill(&Shape::round(x - 7.4, y - 3.0, 14.8, 2.4, 0.9), 0xFF20252D);
+    for dx in [-5.0, 5.0] {
+        c.fill(&Shape::line(&[(x + dx, y - 6.0), (x + dx, y - 2.0)], 1.3), 0xFF2B313A);
+    }
+    let half = [(2.6, -19.4), (4.6, -18.2), (5.6, -14.4), (5.0, -10.6), (7.0, -8.0), (6.6, -4.6), (3.0, -3.8)];
+    let all: Vec<_> = half.into_iter().chain(half.iter().rev().map(|(x, y)| (-x, *y))).collect();
+    let back = Shape::blob(&all).map(|dx, dy| (x + dx, y + dy));
+    c.fill(&back, Paint::Down(y - 19.0, 0xFF4A535F, y - 4.0, 0xFF232932));
+    c.fill(&Shape::line(&[(x, y - 18.4), (x, y - 5.0)], 2.0), 0xFF8C5146);
+    for dx in [-2.6, 2.6] {
+        c.fill(&Shape::round(x + dx - 1.0, y - 16.6, 2.0, 2.2, 0.8), 0xFF1A1F27);
+    }
+}
+
+/// How much the road of the simulator bends at this moment, from -1 (left) to 1.
+pub fn bend(t: f64) -> f32 {
+    drift(t, 5.6, 77) + 0.35 * drift(t, 3.7, 78)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Extra {
     Tree,
@@ -1389,6 +1417,7 @@ pub enum Extra {
     Pong,
     Tv,
     Piano,
+    Race,
 }
 
 /// All that stands in the lounge, and if it is on.
@@ -1442,6 +1471,7 @@ fn games(p: &Plan, used: &[Spot]) -> impl Iterator<Item = (Extra, i32, i32, bool
             Rest::Coffee => Some((Extra::Coffee, x + 8, y - 2, on(i))),
             Rest::Pong(Half::Left) => Some((Extra::Pong, x + p.sofa_w / 2, y - 2, true)),
             Rest::Solo => Some((Extra::Piano, x, y - 8, on(i))),
+            Rest::Race => Some((Extra::Race, x, y - 9, on(i))),
             Rest::Tv(Half::Left) => Some((Extra::Tv, x + p.sofa_w / 2, y - 9, on(i) || on(i + 1))),
             _ => None,
         }
@@ -1455,7 +1485,7 @@ impl Extra {
             Extra::Lamp => (WARM, 0.95),
             Extra::Tree => (WARM, 0.6),
             Extra::Pumpkins => (WARM, 0.4),
-            Extra::Tank | Extra::Tv => (0xFF7FB4CC, 0.6),
+            Extra::Tank | Extra::Tv | Extra::Race => (0xFF7FB4CC, 0.6),
             Extra::Piano => (WARM, 0.55),
             _ => return None,
         })
@@ -1717,6 +1747,28 @@ impl Extra {
                     0x10DDE8EC,
                 );
             }
+            // A driving simulator: a wide screen on a frame, and the wheel in front of it.
+            Extra::Race => {
+                c.haze((x - 20.0, y - 4.0, 40.0, 5.0), 1.5, 4.5, alpha(SHADOW, 0.6));
+                for side in [-1.0, 1.0] {
+                    let frame = [(x + side * 15.0, y - 24.0), (x + side * 15.0, y - 2.4), (x + side * 11.0, y - 0.8)];
+                    c.fill(&Shape::line(&frame, 1.3), Paint::Down(y - 24.0, hi(STEEL, 0.05), y, lo(STEEL, 0.35)));
+                }
+                c.fill(&Shape::line(&[(x - 15.0, y - 13.0), (x + 15.0, y - 13.0)], 1.2), lo(STEEL, 0.2));
+                // The two ends of the screen come to you.
+                let edge = |out: f32| {
+                    let (w, h) = (23.0 + out, 8.4 + out);
+                    let half = [(-1.0, 1.0), (-0.52, 0.94), (0.0, 0.92), (0.52, 0.94), (1.0, 1.0)];
+                    let up = half.map(|(u, v)| (x + u * w, y - 28.6 - v * h));
+                    let down = half.map(|(u, v)| (x - u * w, y - 28.6 + v * h));
+                    Shape::poly(&[up, down].concat())
+                };
+                c.fill(&edge(0.9), 0xFF2A323D);
+                c.fill(&edge(0.0), Paint::Down(y - 37.0, 0xFF25303D, y - 20.0, OFF));
+                c.fill(&Shape::disc(x, y - 10.4, 7.0, 5.2), 0xFF1D2128);
+                c.fill(&Shape::disc(x, y - 10.4, 5.5, 3.8), 0xFF39414C);
+                c.fill(&Shape::disc(x, y - 10.4, 2.0, 1.7), 0xFF1D2128);
+            }
             // An upright piano, with a small lamp and the notes.
             Extra::Piano => {
                 c.haze((x - 23.0, y - 5.0, 46.0, 6.0), 2.0, 5.0, alpha(SHADOW, 0.7));
@@ -1765,21 +1817,25 @@ impl Extra {
         }
     }
 
-    pub fn alive(self, c: &mut Canvas, x: f32, y: f32, t: i64) {
+    pub fn alive(self, c: &mut Canvas, x: f32, y: f32, t: f64) {
+        let steps = c.fine * 4.0;
+        let fine = |v: f32| (v * steps).round() / steps;
         match self {
             Extra::Coffee => {
-                let up = (t % 4) as f32;
-                c.fill(
-                    &Shape::curve(&[(x - 2.7, y - 23.0), (x - 3.4, y - 25.0 - up), (x - 2.2, y - 27.0 - up)], 0.7),
-                    alpha(0xFFE4EAEA, 0.20),
-                );
+                // It comes out of the cup, and it is gone before you look at it.
+                for n in 0..2 {
+                    let k = (t / 5.0 + n as f64 * 0.5).fract() as f32;
+                    let (up, side) = (fine(k * 6.0), fine(0.7 * (k * 6.0 + n as f32 * 2.0).sin()));
+                    let way = [(x - 2.7, y - 22.4 - up), (x - 3.0 + side, y - 24.4 - up), (x - 2.2 - side, y - 26.4 - up)];
+                    let seen = 0.24 * ease(k * 4.0) * ease((1.0 - k) * 2.0);
+                    c.fill(&Shape::curve(&way, 0.7), alpha(0xFFE4EAEA, seen));
+                }
             }
             Extra::Tank => {
                 for (n, colour) in [(0, 0xFFC07A54), (1, 0xFFC4B08C), (2, 0xFF9AB0BC)] {
-                    let at = t / (1 + n) + n * 9;
-                    let (side, right) = (screen::bounce(at, 18), at.rem_euclid(36) < 18);
-                    let p = &mut Pen::new(c, x - 9.0 + side, y - 26.0 + n as f32 * 4.0);
-                    let p = &mut p.scale(if right { 1.0 } else { -1.0 }, 1.0);
+                    let ((side, down), way) = swims(t, n, 18.0);
+                    let p = &mut Pen::new(c, x - 9.0 + fine(side), y - 26.0 + n as f32 * 4.0 + fine(down));
+                    let p = &mut p.scale(way, 1.0);
                     p.fill(
                         Shape::blob(&[(-1.6, 0.0), (0.0, -1.1), (1.9, 0.0), (0.0, 1.1)]).and(Shape::poly(&[
                             (-1.4, 0.0),
@@ -1790,15 +1846,60 @@ impl Extra {
                     );
                 }
             }
+            // A road in the evening, that comes to you slowly.
+            Extra::Race => {
+                let (top, end, turn) = (y - 36.3, y - 20.9, fine(bend(t) * 4.0) / 4.0);
+                let sky = top + 6.8;
+                c.fill(&Shape::rect(x - 22.0, top, 44.0, 7.0), Paint::Down(top, 0xFF7C93A8, sky, 0xFFD3B490));
+                let at = (t * 0.015 % 1.0) as f32 * 60.0;
+                for n in 0..5 {
+                    // The hills go to the side when the road bends.
+                    let hill = fine((n as f32 * 12.0 + at - turn * 3.0).rem_euclid(60.0) - 30.0);
+                    let (from, to) = ((hill - 7.0).clamp(-22.0, 22.0), (hill + 7.0).clamp(-22.0, 22.0));
+                    let peak = 2.6 + (n * 7 % 4) as f32 * 0.4;
+                    let near = |u: f32| sky - peak * (1.0 - (u - hill).abs() / 7.0);
+                    let mid = hill.clamp(-22.0, 22.0);
+                    let hill = [(from, sky), (from, near(from)), (mid, near(mid)), (to, near(to)), (to, sky)];
+                    c.fill(&Shape::poly(&hill.map(|(u, v)| (x + u, v))), 0xFF64768C);
+                }
+                c.fill(&Shape::rect(x - 22.0, sky, 44.0, end - sky), Paint::Down(sky, 0xFF7C8F74, end, 0xFF4C6552));
+                // How far down is 0 at the horizon and 1 at the end of the screen.
+                let on = |side: f32, down: f32| {
+                    let middle = turn * 15.0 * (1.0 - down) * (1.0 - down);
+                    (x + (middle + side * (0.5 + 12.5 * down)).clamp(-22.0, 22.0), sky + (end - sky) * down)
+                };
+                let strip = |from: f32, to: f32| {
+                    let downs = [0.0, 0.15, 0.3, 0.5, 0.75, 1.0];
+                    let there = downs.map(|d| on(from, d));
+                    Shape::poly(&there.into_iter().chain(downs.iter().rev().map(|d| on(to, *d))).collect::<Vec<_>>())
+                };
+                c.fill(&strip(-1.12, 1.12), 0xFFBDB6A6);
+                c.fill(&strip(-1.0, 1.0), Paint::Down(sky, 0xFF6A6F78, end, 0xFF454B56));
+                for n in 0..4 {
+                    let far = (t * 0.32 + n as f64 / 4.0).fract() as f32;
+                    let (from, to) = (far * far, (far + 0.10) * (far + 0.10));
+                    let to = to.min(1.0);
+                    let dash = [on(-0.05, from), on(0.05, from), on(0.05, to), on(-0.05, to)];
+                    c.fill(&Shape::poly(&dash), alpha(0xFFD8D4C6, 0.9));
+                }
+                // The car in front.
+                let (cx, cy) = on(0.45 + 0.25 * drift(t, 6.0, 79), 0.34);
+                let (cx, cy) = (fine(cx), fine(cy));
+                c.fill(&Shape::round(cx - 1.8, cy - 2.4, 3.6, 2.6, 0.6), 0xFF3C5568);
+                c.fill(&Shape::round(cx - 1.2, cy - 2.2, 2.4, 0.9, 0.3), 0xFF9DB2BC);
+                for dx in [-1.2, 1.2] {
+                    c.fill(&Shape::disc(cx + dx, cy - 0.6, 0.35, 0.3), 0xFFA5574C);
+                }
+            }
             // A match, from high above: a field in the evening.
             Extra::Tv => {
                 let (left, top) = (x - 19.2, y - 32.8);
                 c.fill(&Shape::rect(left, top, 38.4, 21.4), Paint::Down(top, 0xFF4E7A64, top + 21.4, 0xFF2F5548));
                 c.fill(&Shape::rect(x - 0.2, top, 0.4, 21.4), 0x70D5DEDA);
-                let (bx, by) = (3.0 + screen::bounce(t, 32), 3.0 + screen::bounce(t + 5, 14));
+                let (bx, by) = (3.0 + fine(screen::to_and_fro(t, 32.0)), 3.0 + fine(screen::to_and_fro(t * 0.9 + 5.0, 14.0)));
                 for n in 0..8 {
                     let (home, row) = ((n % 4 * 9 + 4) as f32, (n / 4 * 9 + n % 3 * 2 + 2) as f32);
-                    let (px, py) = (home + (bx - home) / 3.0, row + (by - row) / 3.0);
+                    let (px, py) = (home + fine((bx - home) / 3.0), row + fine((by - row) / 3.0));
                     c.fill(
                         &Shape::limb(&[(left + px, top + py, 1.0), (left + px, top + py + 1.6, 0.8)]),
                         if n % 2 == 0 { 0xFFB0685A } else { 0xFFA9BAC6 },
@@ -1809,6 +1910,14 @@ impl Extra {
             _ => {}
         }
     }
+}
+
+/// Where fish number `n` is between the two sides of its water, and how you see it: it turns at each side.
+pub fn swims(t: f64, n: i64, long: f32) -> ((f32, f32), f32) {
+    let at = t * [0.9, 0.55, 0.38][n as usize % 3] + n as f64 * 9.0;
+    let (side, right) = (screen::to_and_fro(at, long), at.rem_euclid(2.0 * long as f64) < long as f64);
+    let turns = (side.min(long - side) / 0.7).clamp(0.12, 1.0);
+    ((side, 0.5 * drift(t, 5.0, n as u64)), if right { turns } else { -turns })
 }
 
 // ── Plants ──────────────────────────────────────────────────────
