@@ -29,6 +29,10 @@ pub enum Arm {
     Mug,
     /// The result, with a check on it.
     Result,
+    /// The same on the flag of a mission.
+    Flag,
+    /// One hand up, with the lines of the interns in it.
+    Hold,
     Tablet,
     /// The head rests on it.
     Head,
@@ -79,7 +83,7 @@ impl Look {
             Pose::Stand(1, step) => self.back(p, step),
             Pose::Stand(_, step) => self.side(p, step, arm),
             Pose::Desk(0) => self.bust(p, arm),
-            Pose::Desk(1) => self.seen_from_behind(p, 0.0, Arm::Keys),
+            Pose::Desk(1) => self.seen_from_behind(p, 0.0, if arm == Arm::Hold { arm } else { Arm::Keys }),
             Pose::Desk(_) => self.at_table(p, arm),
             Pose::Sofa => self.on_sofa(p, arm),
             Pose::Chair => self.in_chair(p, arm),
@@ -154,7 +158,7 @@ impl Look {
     }
 
     /// `(x, y)` is the middle of the head: 0 front, 1 back, 2 side.
-    fn head(&self, p: &mut Pen, (x, y): (f32, f32), view: i32) {
+    pub fn head(&self, p: &mut Pen, (x, y): (f32, f32), view: i32) {
         let p = &mut p.shift(x, y);
         let (skin, hair) = (self.skin, self.hair);
         let locks = Paint::Down(-4.2, hi(hair, 0.16), 3.0, lo(hair, 0.18));
@@ -471,6 +475,25 @@ impl Look {
         }
     }
 
+    /// Without weight, from the side: the legs trail, and the head looks where it goes.
+    pub fn flies(&self, p: &mut Pen, arm: Arm) {
+        for (knee, foot, dark) in [((2.4, -10.0), (-1.2, -4.2), 0.25), ((-0.8, -9.0), (-5.8, -4.2), 0.0)] {
+            let p = &mut p.turn(foot, 0.5);
+            self.shoe(p, foot.0, foot.1 + 1.6, 4.0);
+            let p = &mut p.turn(foot, -0.5);
+            p.fill(
+                Shape::limb(&[(0.0, -16.6, 5.0), (knee.0, knee.1, 3.8), (foot.0, foot.1, 2.7)]),
+                Paint::Down(-17.0, lo(self.legs, dark), 0.0, lo(self.legs, 0.3 + dark)),
+            );
+        }
+        let far = [(0.6, -27.0, 2.9), (4.4, -22.4, 2.4), (8.4, -23.0, 1.9)];
+        self.hand(p, 9.2, -23.2);
+        p.fill(Shape::limb(&far), self.sleeve(0.3));
+        self.torso(p);
+        self.head(&mut p.turn((0.2, -30.0), -0.62), (0.7, -32.8), 2);
+        self.reach(p, (0.2, -27.0), (4.6, -26.0), (7.4, -31.0), arm);
+    }
+
     // ── Poses ───────────────────────────────────────────────────
 
     fn front(&self, p: &mut Pen, step: f32, arm: Arm) {
@@ -534,9 +557,9 @@ impl Look {
         self.head(p, (0.7, -32.8), 2);
         match arm {
             Arm::Mug | Arm::Tablet => self.reach(p, (0.2, -27.0), (1.4, -21.6), (6.0, -23.4), arm),
-            Arm::Result => {
+            Arm::Result | Arm::Flag => {
                 self.reach(p, (0.2, -27.0), (3.0, -22.6), (7.4, -26.0), arm);
-                result(p, 8.6, -31.6);
+                proof(p, 8.6, -31.6, arm);
             }
             Arm::Bat(up) => self.reach(p, (0.2, -27.0), (3.4, -23.4), (8.2, -22.0 - up), arm),
             _ => self.reach(p, (0.2, -27.0), (-0.4 - step * 2.0, -21.4), (0.8 - step * 3.0, -16.4), arm),
@@ -593,7 +616,7 @@ impl Look {
     fn bust(&self, p: &mut Pen, arm: Arm) {
         let p = &mut p.shift(0.0, 5.0);
         for side in [-1.0, 1.0] {
-            if side > 0.0 && matches!(arm, Arm::Mug | Arm::Head) {
+            if side > 0.0 && matches!(arm, Arm::Mug | Arm::Head | Arm::Hold) {
                 continue;
             }
             p.fill(
@@ -603,6 +626,9 @@ impl Look {
         }
         self.trunk(p, true);
         self.head(p, (0.0, -32.9), 0);
+        if arm == Arm::Hold {
+            self.reach(p, (4.3, -27.3), (8.4, -23.2), (9.2, -30.4), arm);
+        }
         if matches!(arm, Arm::Mug | Arm::Head) {
             self.reach(p, (4.3, -27.3), (7.6, -21.6), (3.6, if arm == Arm::Mug { -26.6 } else { -29.8 }), arm);
         }
@@ -611,17 +637,21 @@ impl Look {
     /// Seen from behind on a chair (`Keys`), that the caller paints in front, or on a stool.
     fn seen_from_behind(&self, p: &mut Pen, up: f32, arm: Arm) {
         let p = &mut p.shift(0.0, 5.6 - up);
-        let keys = arm == Arm::Keys;
+        let keys = matches!(arm, Arm::Keys | Arm::Hold);
         for side in [-1.0, 1.0] {
             let (elbow, to) = match arm {
-                Arm::Keys => ((7.2, -22.6), (5.2, -21.8)),
+                Arm::Hold if side > 0.0 => ((8.4, -24.6), (9.6, -30.4)),
+                Arm::Keys | Arm::Hold => ((7.2, -22.6), (5.2, -21.8)),
                 // Up beside the head, so that you see the sheet.
-                Arm::Result if side > 0.0 => ((8.4, -25.4), (9.6, -31.0)),
+                Arm::Result | Arm::Flag if side > 0.0 => ((8.4, -25.4), (9.6, -31.0)),
                 _ => ((7.2, -22.6), (4.6, -18.6)),
             };
-            if arm == Arm::Result && side > 0.0 {
-                result(p, 10.4, -36.0);
+            if matches!(arm, Arm::Result | Arm::Flag) && side > 0.0 {
+                proof(p, 10.4, -36.0, arm);
                 self.hand(p, 9.8, -31.6);
+            }
+            if arm == Arm::Hold && side > 0.0 {
+                self.hand(p, 9.7, -31.2);
             }
             p.fill(
                 Shape::limb(&[(side * 4.4, -27.3, 3.3), (side * elbow.0, elbow.1, 2.7), (side * to.0, to.1, 2.1)]),
@@ -653,6 +683,7 @@ impl Look {
         match arm {
             Arm::Mug => self.reach(p, (0.2, -26.8), (2.8, -22.0), (4.9, -27.4), arm),
             Arm::Head => self.reach(p, (0.2, -26.8), (4.2, -21.6), (2.9, -29.8), arm),
+            Arm::Hold => self.reach(p, (0.2, -26.8), (4.8, -22.8), (6.6, -30.0), arm),
             _ => self.reach(p, (0.2, -26.8), (2.6, -21.0), (8.8, -20.8), arm),
         }
     }
@@ -675,9 +706,9 @@ impl Look {
             p.fill(Shape::limb(&[(-4.3, -27.3, 3.3), (-6.8, -21.6, 2.8), (-4.6, -17.2, 2.1)]), self.sleeve(0.0));
             self.trunk(p, true);
             self.head(p, (0.0, -32.9), 0);
-            if arm == Arm::Result {
+            if matches!(arm, Arm::Result | Arm::Flag) {
                 self.reach(p, (4.3, -27.3), (8.4, -23.4), (9.6, -28.4), arm);
-                result(p, 10.2, -33.6);
+                proof(p, 10.2, -33.6, arm);
                 self.hand(p, 9.5, -28.8);
             } else {
                 self.reach(p, (4.3, -27.3), (6.8, -21.6), (2.6, -21.0), arm);
@@ -723,11 +754,11 @@ impl Look {
                 p,
                 (0.2, -27.0),
                 (1.6, -21.2),
-                if arm == Arm::Result { (7.4, -25.4) } else { (6.0, -23.8) },
+                if matches!(arm, Arm::Result | Arm::Flag) { (7.4, -25.4) } else { (6.0, -23.8) },
                 arm,
             );
-            if arm == Arm::Result {
-                result(p, 8.6, -30.6);
+            if matches!(arm, Arm::Result | Arm::Flag) {
+                proof(p, 8.6, -30.6, arm);
             }
         }
     }
@@ -832,6 +863,33 @@ pub fn mug(p: &mut Pen, x: f32, y: f32, colour: Rgb) {
     );
     p.fill(Shape::disc(x, y - 3.5, 1.5, 0.55), hi(colour, 0.35));
     p.fill(Shape::disc(x, y - 3.4, 1.15, 0.36), 0xFF3A2A24);
+}
+
+fn proof(p: &mut Pen, x: f32, y: f32, arm: Arm) {
+    if arm != Arm::Flag {
+        return result(p, x, y);
+    }
+    // The hand is about 5 lower. The pole goes through it.
+    let p = &mut p.shift(x - 0.6, y);
+    p.fill(Shape::line(&[(0.0, 11.0), (0.0, -13.4)], 0.9), Paint::Across(-0.5, 0xFFC4CED4, 0.5, 0xFF6F7E8A));
+    p.fill(Shape::disc(0.0, -13.8, 0.9, 0.9), 0xFFC4CED4);
+    let cloth = [
+        (0.2, -12.6),
+        (4.4, -13.6),
+        (9.0, -12.2),
+        (15.0, -13.4),
+        (14.6, -8.0),
+        (15.0, -3.0),
+        (9.0, -1.8),
+        (4.4, -3.2),
+        (0.2, -2.2),
+    ];
+    p.fill(Shape::poly(&cloth), Paint::Across(0.0, 0xFFDDE3E2, 15.0, 0xFFB9C4C8));
+    p.fill(Shape::poly(&[(4.4, -13.6), (9.0, -12.2), (9.0, -1.8), (4.4, -3.2)]), 0x1A16283A);
+    // The cloth goes away from who looks to the left, but the check is not a mirror image.
+    let way = if p.spot(1.0, 0.0).0 < p.spot(0.0, 0.0).0 { -1.0 } else { 1.0 };
+    let check = [(-3.3, -7.6), (-0.9, -5.2), (3.3, -10.6)].map(|(x, y)| (7.5 + x * way, y));
+    p.fill(Shape::line(&check, 1.9), 0xFF1F7A50);
 }
 
 /// A sheet of paper with a green check.

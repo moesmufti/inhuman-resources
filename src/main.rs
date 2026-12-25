@@ -39,9 +39,9 @@ Inhuman Resources: an office of all the agents that work in T3 Code.
   --clock 18:30                the time of day in that picture
   --date 2027-03-28            the date in that picture
   --mouse 800x300              the place of the mouse in that picture
-  --style studio|pixel         the style to start with
+  --style studio|pixel|station the style to start with
 
-In the window: f = full screen, s = the other style. Put the mouse on somebody to see the title, and
+In the window: f = full screen, s = the next style. Put the mouse on somebody to see the title, and
 click to open the thread in T3 Code.";
 
 pub fn unix_now() -> i64 {
@@ -95,11 +95,7 @@ fn main() {
                 mouse.is_some()
             }
             "--style" => {
-                style = match value().as_str() {
-                    "studio" => Some(Style::Studio),
-                    "pixel" => Some(Style::Pixel),
-                    _ => None,
-                };
+                style = Style::named(&value());
                 style.is_some()
             }
             "--after" => value().parse().map(|s| after = s).is_ok(),

@@ -4,10 +4,10 @@ use crate::draw::{Canvas, Paint, Rgb, Shape, Slate, WHITE, alpha, hi, lo, tone};
 use crate::feed::{Limit, Pace, Period};
 use crate::office::Style;
 
-const BASE: i32 = 22;
+pub const BASE: i32 = 22;
 const SOFT: Rgb = 0xFFB9C0D4;
 /// How wide a battery is.
-const CELL: f32 = 6.8;
+pub const CELL: f32 = 6.8;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dock {
@@ -44,14 +44,14 @@ pub fn shelves(c: &mut Canvas, docks: &[Dock]) {
 }
 
 /// The top and the end of the part with the charge, for a dock at `y`.
-fn window(y: i32, period: Period) -> (f32, f32) {
+pub fn window(y: i32, period: Period) -> (f32, f32) {
     let end = (y + BASE) as f32 - 2.0;
     (end - height(period) as f32 + 1.6, end)
 }
 
 impl Dock {
     pub fn width(&self) -> i32 {
-        self.count as i32 * self.step() + if self.style == Style::Studio { 7 } else { 4 }
+        self.count as i32 * self.step() + if self.style == Style::Pixel { 4 } else { 7 }
     }
 
     pub fn height(&self) -> i32 {
@@ -59,12 +59,12 @@ impl Dock {
     }
 
     pub fn high(style: Style) -> i32 {
-        if style == Style::Studio { 27 } else { 24 }
+        if style == Style::Pixel { 24 } else { 27 }
     }
 
     /// From one battery to the next.
     fn step(&self) -> i32 {
-        if self.style == Style::Studio { 11 } else { 10 }
+        if self.style == Style::Pixel { 10 } else { 11 }
     }
 
     /// Each battery, and its left edge.

@@ -1,8 +1,8 @@
 //! The brush: a canvas, smooth shapes, light and shadow, and text.
 
 use std::rc::Rc;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use crate::font::glyph;
 
@@ -25,6 +25,9 @@ pub struct Canvas {
     pub lit: bool,
     /// How much of that light counts.
     soft: Soft,
+    /// Paint all solid shapes in this one colour: the edge of light around somebody.
+    pub flat: Option<Rgb>,
+    far: Option<Far>,
     /// The shapes of a picture that changes all the time, see `Canvas::again`.
     list: List,
     /// The list of the last picture.
@@ -69,6 +72,9 @@ impl Soft {
     }
 }
 
+/// A picture far behind all: the colour at a place in units, and a number of the pixel for its grain.
+type Far = Arc<dyn Fn(f32, f32, u32) -> Rgb + Send + Sync>;
+
 /// Pixels: the left, the top, and the right and the end after them.
 pub type Place = [i32; 4];
 type Box4 = (f32, f32, f32, f32);
@@ -105,6 +111,8 @@ enum Art {
     Shine((f32, f32), (f32, f32), Rgb, f32),
     Beam(f32, (f32, f32), (f32, f32), Rgb, f32),
     Grain,
+    /// The far picture with this key, see `Canvas::backdrop`.
+    Backdrop(u64),
     Keep,
     PutBack,
 }
@@ -134,6 +142,8 @@ impl Canvas {
             light: None,
             lit: false,
             soft: Soft::All,
+            flat: None,
+            far: None,
             list: List::default(),
             last: List::default(),
             writes: false,
@@ -224,6 +234,7 @@ impl Canvas {
                 Art::Shine(at, size, c, strength) => self.glow(at, size, c, strength, here),
                 Art::Beam(x, top, end, c, strength) => self.ray(x, top, end, c, strength, here),
                 Art::Grain => self.paper(here),
+                Art::Backdrop(_) => self.horizon(here),
                 Art::Keep => kept.push(self.cut(here)),
                 Art::PutBack => {
                     if let Some(sprite) = kept.pop() {
@@ -313,6 +324,9 @@ impl Canvas {
 
     /// Add light to what is there: strongest in the middle, nothing at the edge.
     pub fn shine(&mut self, at: (f32, f32), size: (f32, f32), c: Rgb, strength: f32) {
+        if self.flat.is_some() {
+            return;
+        }
         let place = self.around((at.0 - size.0, at.1 - size.1, size.0 * 2.0, size.1 * 2.0));
         if !self.write(Art::Shine(at, size, c, strength), place) {
             self.glow(at, size, c, strength, place);
@@ -398,7 +412,14 @@ impl Canvas {
 
     /// A smooth shape. Its places are in units.
     pub fn fill(&mut self, shape: &Shape, paint: impl Into<Paint>) {
-        let (paint, f, (wide, high)) = (paint.into(), self.fine, self.size());
+        let (mut paint, f, (wide, high)) = (paint.into(), self.fine, self.size());
+        if let Some(colour) = self.flat {
+            let (Paint::Flat(c) | Paint::Down(_, c, ..) | Paint::Across(_, c, ..)) = paint;
+            if c >> 24 < 0xF0 {
+                return;
+            }
+            paint = Paint::Flat(colour);
+        }
         let most = |v: fn(&(f32, f32)) -> f32| {
             shape.points.iter().map(v).fold((f32::MAX, f32::MIN), |m, v| (m.0.min(v), m.1.max(v)))
         };
@@ -511,6 +532,9 @@ impl Canvas {
     /// A shadow or a light without a hard edge: a box with round corners `r` that fades out over
     /// `soft` units around its edge.
     pub fn haze(&mut self, at: Box4, r: f32, soft: f32, c: Rgb) {
+        if self.flat.is_some() {
+            return;
+        }
         let place = self.around((at.0 - soft, at.1 - soft, at.2 + soft * 2.0, at.3 + soft * 2.0));
         if !self.write(Art::Haze(at, r, soft, c), place) {
             self.fog(at, r, soft, c, place);
@@ -534,6 +558,40 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    /// Fill a box with a part of a picture that is slow to paint. There is no copy of it: when something in
+    /// front of it changes, only that part is painted again. The key says all that the picture depends on.
+    pub fn backdrop(&mut self, key: std::fmt::Arguments, (x, y, w, h): Box4, far: Far) {
+        let mut hash = Key(0);
+        let _ = std::fmt::write(&mut hash, key);
+        let (f, (wide, high)) = (self.fine, self.size());
+        let to = |v: f32, most: i32| ((v * f) as i32).clamp(0, most);
+        let place = [to(x, wide), to(y, high), to(x + w, wide), to(y + h, high)];
+        self.far = Some(far);
+        if !self.write(Art::Backdrop(hash.0), place) {
+            self.horizon(place);
+        }
+    }
+
+    fn horizon(&mut self, [left, top, right, end]: Place) {
+        let (Some(far), f, wide) = (self.far.clone(), self.fine, self.size().0 as usize) else { return };
+        let row = |y: i32, line: &mut [u32]| {
+            for (x, at) in (left..right).zip(&mut line[left as usize..right as usize]) {
+                *at = far((x as f32 + 0.5) / f, (y as f32 + 0.5) / f, (x * 7 + y * 131) as u32);
+            }
+        };
+        let lines = &mut self.px[top as usize * wide..end as usize * wide];
+        // The whole picture takes all cores for a moment, some times per hour.
+        let threads = if lines.len() < 1 << 17 { 1 } else { 8 };
+        let part = (end - top).max(1).div_euclid(threads) + 1;
+        std::thread::scope(|s| {
+            for (n, lines) in lines.chunks_mut(part as usize * wide).enumerate() {
+                let mut work =
+                    move || (0..).zip(lines.chunks_mut(wide)).for_each(|(i, l)| row(top + n as i32 * part + i, l));
+                if threads == 1 { work() } else { _ = s.spawn(work) }
+            }
+        });
     }
 
     /// A little grain over all, as of a print. It hides the steps in slow changes too.
@@ -972,6 +1030,7 @@ impl Art {
             Art::Keep => key.add(5, 0),
             Art::PutBack => key.add(6, 0),
             Art::Grain => key.add(7, 0),
+            Art::Backdrop(n) => key.all(&[8, n as u32, (n >> 32) as u32]),
         }
         key.0
     }

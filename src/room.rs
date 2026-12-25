@@ -56,13 +56,14 @@ const LOW: f32 = 13.0;
 
 // ── The light ───────────────────────────────────────────────────
 
-struct Lamp {
+/// `c` is red, green and blue: how much it adds.
+pub struct Lamp {
     at: (f32, f32),
     size: (f32, f32),
     c: [f32; 3],
 }
 
-fn lamp(at: (f32, f32), size: (f32, f32), c: Rgb, strength: f32) -> Lamp {
+pub fn lamp(at: (f32, f32), size: (f32, f32), c: Rgb, strength: f32) -> Lamp {
     Lamp { at, size, c: [16, 8, 0].map(|s| (c >> s & 255) as f32 / 255.0 * strength) }
 }
 
@@ -89,6 +90,12 @@ fn light_map(p: &Plan, sun: Sun, lamps: &[Lamp]) -> Light {
             here.map(|c| c * corner)
         }));
     }
+    lit_by(map, lamps, (f, wide, halved))
+}
+
+/// The light of the sky with that of the lamps. `f` is the number of its points in a unit.
+pub fn lit_by(mut map: Vec<[f32; 3]>, lamps: &[Lamp], (f, wide, halved): (f32, usize, usize)) -> Light {
+    let high = map.len() / wide;
     for l in lamps {
         let from = |v: f32, most: usize| ((v * f).max(0.0) as usize).min(most);
         for yy in from(l.at.1 - l.size.1, high)..from(l.at.1 + l.size.1, high) {
@@ -310,7 +317,7 @@ fn first(p: &Plan, y: f32) -> bool {
     y < p.row(0) as f32 + 6.0
 }
 
-fn ground_shadow(c: &mut Canvas, x: f32, y: f32, half: f32) {
+pub fn ground_shadow(c: &mut Canvas, x: f32, y: f32, half: f32) {
     c.haze((x - half, y - 1.6, half * 2.0, 2.6), 1.3, half * 0.32 + 1.0, alpha(SHADOW, 0.55));
 }
 
@@ -849,7 +856,7 @@ fn straight((x, y): (f32, f32)) -> impl Fn(f32, f32) -> (f32, f32) {
 
 /// The same for a monitor around `x` on a table with its front legs at `y`: it is turned to you, and
 /// the end near you is lower. `side` is -1 on the left side of the table.
-fn slant((x, y): (f32, f32), side: f32) -> impl Fn(f32, f32) -> (f32, f32) {
+pub fn slant((x, y): (f32, f32), side: f32) -> impl Fn(f32, f32) -> (f32, f32) {
     move |u, v| {
         let across = u / screen::W;
         let near = if side < 0.0 { across } else { 1.0 - across };
@@ -859,7 +866,7 @@ fn slant((x, y): (f32, f32), side: f32) -> impl Fn(f32, f32) -> (f32, f32) {
 
 const OFF: Rgb = 0xFF161D28;
 
-fn frame(c: &mut Canvas, to: &dyn Fn(f32, f32) -> (f32, f32)) {
+pub fn frame(c: &mut Canvas, to: &dyn Fn(f32, f32) -> (f32, f32)) {
     let (w, h) = (screen::W, screen::H);
     c.fill(&Shape::round(-1.0, -0.9, w + 2.0, h + 2.0, 0.8).map(to), 0xFF2C3440);
     c.fill(&Shape::rect(0.0, 0.0, w, h).map(to), Paint::Down(to(0.0, 0.0).1, 0xFF25303D, to(0.0, h).1, OFF));
@@ -867,7 +874,7 @@ fn frame(c: &mut Canvas, to: &dyn Fn(f32, f32) -> (f32, f32)) {
 }
 
 /// A monitor and a keyboard on the desk of who looks at the wall.
-fn monitor(c: &mut Canvas, x: f32, y: f32) {
+pub fn monitor(c: &mut Canvas, x: f32, y: f32) {
     c.haze((x - 6.0, y - 28.6, 12.0, 1.6), 0.8, 1.6, alpha(SHADOW, 0.5));
     c.fill(&Shape::round(x - 5.0, y - 29.2, 10.0, 1.6, 0.8), 0xFF4A5663);
     c.fill(&Shape::rect(x - 1.1, y - 33.0, 2.2, 4.2), 0xFF39434F);
@@ -1165,7 +1172,7 @@ const SEATS: [Rgb; 3] = [0xFF8A5546, 0xFF496173, 0xFF5B6E5E];
 
 /// The first two rows of the lounge always stand there. In the others you see only what somebody uses, so
 /// that a high window is not a shop for furniture.
-fn stands(p: &Plan, used: &[Spot], i: i32) -> bool {
+pub fn stands(p: &Plan, used: &[Spot], i: i32) -> bool {
     let on = |i: i32| used.contains(&Spot::Sofa(i));
     let other = match p.rest(i) {
         Rest::Chat(Half::Left) => i + 1,
@@ -1367,7 +1374,7 @@ pub fn stool(c: &mut Canvas, x: f32, y: f32) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Extra {
+pub enum Extra {
     Tree,
     Vase(Season),
     Olive,
@@ -1385,7 +1392,7 @@ enum Extra {
 }
 
 /// All that stands in the lounge, and if it is on.
-fn things(p: &Plan, today: (Season, bool), used: &[Spot]) -> impl Iterator<Item = (Extra, i32, i32, bool)> {
+pub fn things(p: &Plan, today: (Season, bool), used: &[Spot]) -> impl Iterator<Item = (Extra, i32, i32, bool)> {
     let mut all: Vec<_> = extras(p, today).chain(games(p, used)).collect();
     all.sort_by_key(|e| e.2);
     all.into_iter()
@@ -1454,7 +1461,7 @@ impl Extra {
         })
     }
 
-    fn paint(self, c: &mut Canvas, x: f32, y: f32, on: bool) {
+    pub fn paint(self, c: &mut Canvas, x: f32, y: f32, on: bool) {
         match self {
             Extra::Plant => plant(c, x, y, Leaf::Rubber, 0.92, x as u64),
             Extra::Snake => plant(c, x, y, Leaf::Snake, 0.95, x as u64),
@@ -1758,7 +1765,7 @@ impl Extra {
         }
     }
 
-    fn alive(self, c: &mut Canvas, x: f32, y: f32, t: i64) {
+    pub fn alive(self, c: &mut Canvas, x: f32, y: f32, t: i64) {
         match self {
             Extra::Coffee => {
                 let up = (t % 4) as f32;
@@ -1807,14 +1814,14 @@ impl Extra {
 // ── Plants ──────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, PartialEq)]
-enum Leaf {
+pub enum Leaf {
     Fig,
     Rubber,
     Snake,
     Olive,
 }
 
-fn plant(c: &mut Canvas, x: f32, y: f32, leaf: Leaf, size: f32, seed: u64) {
+pub fn plant(c: &mut Canvas, x: f32, y: f32, leaf: Leaf, size: f32, seed: u64) {
     c.in_own_colour(|c| green(c, x, y, leaf, size, seed));
 }
 

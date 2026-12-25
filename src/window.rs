@@ -154,17 +154,34 @@ define_class!(
                 w.toggleFullScreen(None);
             }
             if key == "s" {
-                self.other_style();
+                self.next_style();
             }
         }
 
-        #[unsafe(method(changeStyle:))]
-        fn change_style(&self, _: Option<&AnyObject>) {
+        #[unsafe(method(nextStyle:))]
+        fn next_style_in_menu(&self, _: Option<&AnyObject>) {
             let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
             // Not again while somebody holds the keys. Only an event of a key can answer that.
             if !event.is_some_and(|e| e.r#type() == NSEventType::KeyDown && e.isARepeat()) {
-                self.other_style();
+                self.next_style();
             }
+        }
+
+        #[unsafe(method(chooseStyle:))]
+        fn choose_style(&self, item: &NSMenuItem) {
+            if let Some((style, ..)) = Style::ALL.get(item.tag() as usize) {
+                self.new_style(*style);
+            }
+        }
+
+        /// macOS asks this before it shows a menu: the style of now gets a check mark.
+        #[unsafe(method(validateMenuItem:))]
+        fn is_ready(&self, item: &NSMenuItem) -> bool {
+            if item.action() == Some(sel!(chooseStyle:)) {
+                let now = self.ivars().borrow().office.plan().style;
+                item.setState((now as isize == item.tag()) as isize);
+            }
+            true
         }
     }
 
@@ -201,11 +218,18 @@ impl OfficeView {
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
 
-    /// The other style, also the next time. Not on the lock screen: that has no keys.
-    fn other_style(&self) {
+    fn next_style(&self) {
+        let style = self.ivars().borrow().office.plan().style.next();
+        self.new_style(style);
+    }
+
+    /// This style, also the next time. Not on the lock screen: that has no keys.
+    fn new_style(&self, style: Style) {
         if self.ivars().borrow().locked.is_none() {
-            let style = self.ivars().borrow().office.plan().style.other();
-            NSUserDefaults::standardUserDefaults().setBool_forKey(style == Style::Pixel, &NSString::from_str(PIXELS));
+            let name = NSString::from_str(style.name());
+            unsafe {
+                NSUserDefaults::standardUserDefaults().setObject_forKey(Some(&name), &NSString::from_str(STYLE));
+            }
             self.set_style(style);
         }
     }
@@ -395,8 +419,18 @@ impl OfficeView {
     }
 }
 
-/// macOS keeps this with the place of the window: the office has the pixel style.
+/// macOS keeps this with the place of the window: the name of the style.
+const STYLE: &str = "style";
+/// The same from a version with two styles: it was the pixel style.
 const PIXELS: &str = "pixels";
+
+/// What somebody chose the last time.
+fn saved_style() -> Style {
+    let all = NSUserDefaults::standardUserDefaults();
+    let name = all.stringForKey(&NSString::from_str(STYLE)).map(|s| s.to_string());
+    let old = || if all.boolForKey(&NSString::from_str(PIXELS)) { Style::Pixel } else { Style::Studio };
+    name.as_deref().and_then(Style::named).unwrap_or_else(old)
+}
 
 /// Open the window and stay in it until it closes.
 pub fn run(news: News, seen: Seen, style: Option<Style>) {
@@ -405,13 +439,15 @@ pub fn run(news: News, seen: Seen, style: Option<Style>) {
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let bar = NSMenu::new(mtm);
     let command = NSEventModifierFlags::Command;
+    let mut styles: Vec<_> = Style::ALL.iter().map(|s| (s.2, sel!(chooseStyle:), "", command)).collect();
+    styles.push(("Next Style", sel!(nextStyle:), "s", command));
     let menus = [
         ("Inhuman Resources", &[("Hide", sel!(hide:), "h", command), ("Quit", sel!(terminate:), "q", command)][..]),
+        ("Style", &styles),
         (
             "Window",
             &[
                 ("Minimize", sel!(performMiniaturize:), "m", command),
-                ("Change Style", sel!(changeStyle:), "s", command),
                 ("Full Screen", sel!(toggleFullScreen:), "f", command | NSEventModifierFlags::Control),
                 ("Close", sel!(performClose:), "w", command),
             ],
@@ -419,10 +455,12 @@ pub fn run(news: News, seen: Seen, style: Option<Style>) {
     ];
     for (title, items) in menus {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
-        for &(name, action, key, with) in items {
+        // In the menu `Style`, the number of an item is its place in `Style::ALL`.
+        for (n, &(name, action, key, with)) in items.iter().enumerate() {
             let (name, key) = (NSString::from_str(name), NSString::from_str(key));
             let item = unsafe { menu.addItemWithTitle_action_keyEquivalent(&name, Some(action), &key) };
             item.setKeyEquivalentModifierMask(with);
+            item.setTag(n as isize);
         }
         let entry = NSMenuItem::new(mtm);
         entry.setSubmenu(Some(&menu));
@@ -454,8 +492,7 @@ pub fn run(news: News, seen: Seen, style: Option<Style>) {
     window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
 
     // Before the first picture: that one takes the longest.
-    let pixels = NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(PIXELS));
-    let style = style.unwrap_or(if pixels { Style::Pixel } else { Style::Studio });
+    let style = style.unwrap_or_else(saved_style);
     let mut office = Office::new();
     office.set_style(style);
     let layer = CALayer::new();

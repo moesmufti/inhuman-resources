@@ -226,6 +226,13 @@ pub fn alarm(p: &mut Glass) {
     p.fill(hook.and(dot), 0xFF5A3410);
 }
 
+/// The same question on a dark screen, for a room that says it with another light.
+pub fn question_mark(p: &mut Glass) {
+    p.fill(Shape::rect(0.0, 0.0, W, H), Paint::Down(0.0, 0xFF2A3038, H, 0xFF1C222B));
+    let [hook, dot] = question((W / 2.0, H / 2.0), 0.9);
+    p.fill(hook.and(dot), 0xFFD9A657);
+}
+
 /// A question mark, 10 high, around its middle.
 fn question((x, y): (f32, f32), k: f32) -> [Shape; 2] {
     let hook = [(-2.5, -2.9), (-1.6, -4.5), (0.3, -4.9), (2.3, -3.9), (2.3, -1.9), (0.6, -0.5), (0.0, 1.5)];

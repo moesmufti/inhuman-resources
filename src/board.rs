@@ -60,7 +60,7 @@ fn wide(ch: char) -> f32 {
     if ch == '.' { 1.9 } else { 6.5 }
 }
 
-fn write(c: &mut Canvas, text: &str, right: f32, y: f32, ink: Rgb) {
+pub fn write(c: &mut Canvas, text: &str, right: f32, y: f32, ink: Rgb) {
     let mut x = right - text.chars().map(wide).sum::<f32>();
     for ch in text.chars() {
         for stroke in strokes(ch) {
