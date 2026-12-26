@@ -126,6 +126,10 @@ impl Far {
             self.names.1.sort();
         }
         let about = |name: &OsString| {
+            // A table that it read completely does not change any more.
+            if let Some(old) = self.stamp.iter().find(|s| s.0 == *name && self.tables.contains_key(name)) {
+                return Some(old.clone());
+            }
             let about = std::fs::metadata(store.join(name)).ok()?;
             Some((name.clone(), about.len(), about.modified().ok()))
         };

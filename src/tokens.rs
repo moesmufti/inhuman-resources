@@ -13,9 +13,10 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, Result};
+use rusqlite::Result;
 
 use crate::draw::hash;
+use crate::feed::Db;
 
 const DAY: i64 = 86400;
 /// The board is for a glance: twice per minute is enough.
@@ -107,7 +108,7 @@ impl Counter {
 
     /// The count, the turns after it, and what the linked machines spent. None until T3 Code counted
     /// for the first time.
-    pub fn read(&mut self, db: &Connection, now: i64, far: &[Spent]) -> Option<Tokens> {
+    pub fn read(&mut self, db: &Db, now: i64, far: &[Spent]) -> Option<Tokens> {
         if self.read_at.is_none() {
             // A turn that it cannot read costs the board, not the office.
             self.last = self.count.as_ref().and_then(|c| total(c, db, now).ok());
@@ -199,7 +200,7 @@ impl Sum {
     }
 }
 
-fn total(count: &Count, db: &Connection, now: i64) -> Result<Tokens> {
+fn total(count: &Count, db: &Db, now: i64) -> Result<Tokens> {
     let day = count.recent.iter().filter(|r| r.0 > now - DAY).map(|r| r.1).sum();
     let mut tokens = Tokens { day, all: count.all, since: count.since };
     let mut turns = db.prepare(
@@ -406,8 +407,8 @@ mod tests {
         home
     }
 
-    fn turns(turns: &[(i64, i64, &str)]) -> Connection {
-        let db = Connection::open_in_memory().unwrap();
+    fn turns(turns: &[(i64, i64, &str)]) -> Db {
+        let db: Db = rusqlite::Connection::open_in_memory().unwrap().into();
         db.execute_batch(
             "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, updated_at TEXT);
              CREATE TABLE orchestration_v2_projection_provider_turns (thread_id TEXT, started_at TEXT, completed_at TEXT,

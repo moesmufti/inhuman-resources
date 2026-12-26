@@ -2,9 +2,12 @@
 //! of linked machines come from `far`.
 //!
 //! T3 Code has no public live feed, so this reads its SQLite file. Each read opens the file
-//! read-only, takes a few milliseconds, and closes it again: T3 Code cannot compact its file
-//! while a different program has it open. The queries take titles, states and kinds of activity,
-//! not the text of prompts, commands and answers.
+//! read-only, takes about a millisecond, and closes it again: T3 Code cannot compact its file
+//! while a different program has it open. `door` keeps what SQLite knows from one read to the next.
+//! The queries take titles, states and kinds of activity, not the text of prompts, commands and
+//! answers.
+
+mod door;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +19,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime};
 
-use rusqlite::{Connection, OpenFlags, Result};
+use rusqlite::{ErrorCode, Result};
+
+pub use door::Db;
 
 use crate::far::{self, Far};
 use crate::tokens::{Counter, Tokens};
@@ -207,14 +212,23 @@ pub fn watch(home: PathBuf, hidden: Arc<AtomicBool>, out: Sender<Snapshot>) {
 /// Size and time of a file: they change when T3 Code writes.
 type Stamp = Option<(u64, SystemTime)>;
 
+fn stamp(file: &Path) -> Stamp {
+    std::fs::metadata(file).and_then(|m| Ok((m.len(), m.modified()?))).ok()
+}
+
 pub struct Source {
     state: PathBuf,
+    log: PathBuf,
     settings: PathBuf,
+    /// What the settings said at that moment.
+    accounts: (Stamp, Vec<Account>),
     far: Far,
     counter: Counter,
     /// When the last routine started. T3 Code deletes a routine for one time when it is done.
     routine: i64,
     known: Known,
+    /// The connection of the last look. Its files are closed.
+    db: Option<Db>,
     stamps: ([Stamp; 2], far::Stamp),
     read_at: Option<Instant>,
 }
@@ -223,11 +237,14 @@ impl Source {
     pub fn new(home: &Path) -> Self {
         Self {
             state: home.join("statev2.sqlite"),
+            log: home.join("statev2.sqlite-wal"),
             settings: home.join("settings.json"),
+            accounts: Default::default(),
             far: Far::new(home),
             counter: Counter::new(home),
             routine: 0,
             known: Known::default(),
+            db: None,
             stamps: Default::default(),
             read_at: None,
         }
@@ -236,8 +253,7 @@ impl Source {
     /// The new state, or none when nothing was written since the last call. Time alone changes
     /// the state too (people go home), so it reads at least twice per minute.
     pub fn poll(&mut self) -> Result<Option<Snapshot>> {
-        let stamps = [self.state.clone(), self.state.with_extension("sqlite-wal")]
-            .map(|f| std::fs::metadata(f).and_then(|m| Ok((m.len(), m.modified()?))).ok());
+        let stamps = [&self.state, &self.log].map(|f| stamp(f));
         let stamps = (stamps, self.far.stamp());
         let fresh = self.read_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30));
         if stamps == self.stamps && fresh {
@@ -245,33 +261,54 @@ impl Source {
         }
         self.read_at = None;
         self.counter.look(crate::unix_now());
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let db = Connection::open_with_flags(&self.state, flags)?;
-        // As a statement: the call for this needs a newer SQLite than the other calls. Few pages count two
-        // times, so a small cache is enough: to use its memory again costs less than to get more of it.
-        db.execute_batch("PRAGMA busy_timeout = 250; PRAGMA cache_size = 50")?;
-        let now = crate::unix_now();
-        if !(self.known.at..self.known.at + 30).contains(&now) {
-            self.known = Known { at: now, ..Known::default() };
-        }
-        let mut snapshot = read(&db, &mut self.known)?;
-        snapshot.people.iter_mut().for_each(|p| p.machine = self.far.here.clone());
-        // Settings that it cannot read cost the names and the colours, not the office.
-        let settings = std::fs::read_to_string(&self.settings).unwrap_or_default();
-        snapshot.accounts = accounts(&db, &settings).unwrap_or_default();
-        // These two only light a window and move a bird: without them the office goes on.
-        snapshot.asleep = asleep(&db, &snapshot.people, &mut self.known).unwrap_or(0);
-        self.routine = self.routine.max(routine(&db).unwrap_or(0));
-        snapshot.routine = self.routine;
         let (people, accounts, limits, asleep) = self.far.read(&stamps.1);
+        // The first look, the one after an error, or T3 Code has a new file: then the connection is new.
+        let old = self.db.take().and_then(|db| db.again(&self.state));
+        let look = old.map_or_else(|| Db::open(&self.state), Ok).and_then(|db| Ok((self.look(&db)?, db)));
+        let (mut snapshot, db) = match look {
+            Ok(look) => look,
+            // T3 Code has its file for itself: the next look is soon.
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => return Err(e),
+            // Only the usual connection says what is a problem: it can also repair the shared memory.
+            Err(_) => {
+                let db = Db::usual(&self.state)?;
+                (self.look(&db)?, db)
+            }
+        };
+        self.db = db.shut();
         snapshot.asleep += asleep;
         snapshot.limits = limits;
         snapshot.people.extend(people);
         snapshot.accounts.extend(accounts);
-        snapshot.tokens = self.counter.read(&db, crate::unix_now(), &self.far.spent);
         snapshot.newer = update::ready();
         (self.stamps, self.read_at) = (stamps, Some(Instant::now()));
         Ok(Some(snapshot))
+    }
+
+    /// All that comes from the state file.
+    fn look(&mut self, db: &Db) -> Result<Snapshot> {
+        // One transaction, so that all queries see the same moment. The first query opens it, so an error
+        // of the file comes from there.
+        let _moment = db.unchecked_transaction()?;
+        let now = crate::unix_now();
+        if !(self.known.at..self.known.at + 30).contains(&now) {
+            self.known = Known { at: now, ..Known::default() };
+        }
+        let mut snapshot = read(db, &mut self.known)?;
+        snapshot.people.iter_mut().for_each(|p| p.machine = self.far.here.clone());
+        // Settings that it cannot read cost the names and the colours, not the office.
+        let settings = stamp(&self.settings);
+        if settings.is_none() || settings != self.accounts.0 {
+            let found = std::fs::read_to_string(&self.settings).ok().and_then(|text| accounts(db, &text).ok());
+            self.accounts = (settings.filter(|_| found.is_some()), found.unwrap_or_default());
+        }
+        snapshot.accounts.clone_from(&self.accounts.1);
+        // These two only light a window and move a bird: without them the office goes on.
+        snapshot.asleep = asleep(db, &snapshot.people, &mut self.known).unwrap_or(0);
+        self.routine = self.routine.max(routine(db).unwrap_or(0));
+        snapshot.routine = self.routine;
+        snapshot.tokens = self.counter.read(db, crate::unix_now(), &self.far.spent);
+        Ok(snapshot)
     }
 }
 
@@ -295,9 +332,7 @@ fn list<'a>(ids: impl Iterator<Item = &'a String>) -> String {
     format!("[{}]", ids.map(|id| format!("{id:?}")).collect::<Vec<_>>().join(","))
 }
 
-fn read(db: &Connection, known: &mut Known) -> Result<Snapshot> {
-    // One transaction, so that all queries see the same moment.
-    let db = db.unchecked_transaction()?;
+fn read(db: &Db, known: &mut Known) -> Result<Snapshot> {
     // Threads with a question for you: a question, a card for a secret, a card to link something.
     // A run does not wait for a link card. The card is old when you asked for a run after it.
     // T3 Code has an index for each of the three, when the conditions have the same form as in the
@@ -521,7 +556,7 @@ fn indexed(path: &str) -> String {
 /// How many threads you snoozed, without the ones that are in the office again. The conditions have
 /// the form of an index of T3 Code that holds all of them, so this reads only the threads that you
 /// snoozed. As in `read`, a failure after that wakes a thread.
-fn asleep(db: &Connection, people: &[Person], known: &mut Known) -> Result<usize> {
+fn asleep(db: &Db, people: &[Person], known: &mut Known) -> Result<usize> {
     let snoozed = format!("{} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", indexed("snoozedUntil"));
     let among = match known.asleep {
         Some(_) => format!(
@@ -547,8 +582,9 @@ fn asleep(db: &Connection, people: &[Person], known: &mut Known) -> Result<usize
 }
 
 /// When the last routine started. T3 Code has some tens of them at most.
-fn routine(db: &Connection) -> Result<i64> {
-    db.query_row("SELECT coalesce(unixepoch(max(last_run_at)), 0) FROM scheduled_tasks", [], |r| r.get(0))
+fn routine(db: &Db) -> Result<i64> {
+    let mut last = db.prepare("SELECT coalesce(unixepoch(max(last_run_at)), 0) FROM scheduled_tasks")?;
+    last.query_row([], |r| r.get(0))
 }
 
 /// What T3 Code says about a thread, on this Mac or on a linked machine.
@@ -612,7 +648,7 @@ pub fn state(
 }
 
 /// Names and colours of the accounts, as set in T3 Code. Nothing else in its settings is used.
-fn accounts(db: &Connection, settings: &str) -> Result<Vec<Account>> {
+fn accounts(db: &Db, settings: &str) -> Result<Vec<Account>> {
     db.prepare(
         "SELECT key, coalesce(json_extract(value, '$.displayName'), json_extract(value, '$.driver'), key),
                 json_extract(value, '$.accentColor')
@@ -639,6 +675,8 @@ pub fn spare_colour(id: &str) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::Connection;
+
     use super::*;
 
     #[test]
@@ -692,13 +730,13 @@ mod tests {
           status TEXT, payload_json TEXT);
         CREATE TABLE scheduled_tasks (last_run_at TEXT);";
 
-    struct Desk(Connection);
+    struct Desk(Db);
 
     impl Desk {
         fn new() -> Self {
             let db = Connection::open_in_memory().unwrap();
             db.execute_batch(TABLES).unwrap();
-            Self(db)
+            Self(db.into())
         }
 
         fn time(&self, ago: &str) -> String {
@@ -889,6 +927,12 @@ mod tests {
         set("home", "payload_json = '{}'");
         set("later", "archived_at = 'x'");
         assert_eq!(look("back to one"), (0, 1));
+        let soon = d.time("+0.5 seconds");
+        d.thread("nap", "completed", "-9 hours", &nap.replace("2999-01-01T00:00:00.000Z", &soon));
+        set("nap", "title = 'Short'");
+        assert_eq!(look("a short nap"), (1, 1));
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(look("no change, but it is over"), (0, 1));
     }
 
     #[test]
@@ -998,6 +1042,7 @@ mod tests {
         t3.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE; VACUUM").unwrap();
         let mode: String = t3.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
         assert_eq!(mode, "delete");
+        assert!(source.poll().unwrap().is_some(), "it opens the new file");
         std::fs::remove_dir_all(home).unwrap();
     }
 }
