@@ -2,6 +2,7 @@
 
 use crate::draw::{Canvas, Paint, Pen, Rgb, Shape, alpha, hash, hi, mix};
 use crate::feed::Act;
+use crate::motion::rem;
 
 pub const W: f32 = 26.0;
 pub const H: f32 = 15.0;
@@ -45,7 +46,7 @@ pub fn bounce(t: i64, most: i32) -> f32 {
 
 /// The same between two whole numbers.
 pub fn to_and_fro(t: f64, most: f32) -> f32 {
-    let at = t.rem_euclid(2.0 * most as f64) as f32;
+    let at = rem(t, 2.0 * most as f64) as f32;
     at.min(2.0 * most - at)
 }
 

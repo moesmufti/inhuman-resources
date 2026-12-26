@@ -4,12 +4,14 @@ mod pixel;
 mod station;
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::mem::discriminant;
 
 use crate::battery::Dock;
 use crate::board;
-use crate::draw::{self, Canvas, Paint, Pen, Rgb, Shape, Slate, WHITE, alpha, hash, hi, lo, mix, tone};
+use crate::draw::{Canvas, Paint, Pen, Rgb, Shape, Slate, WHITE, alpha, hash, hi, lo, mix, tone};
 use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State, spare_colour};
-use crate::motion::{Game, LIFT, SIT, STRIDE, Stir, WALK, arc, drift, ease};
+use crate::motion::{Game, LIFT, SIT, STRIDE, Stir, WALK, arc, drift, ease, rem};
 use crate::people::{self, Arm, Look, Pose};
 use crate::props;
 use crate::room::{self, Sun};
@@ -178,7 +180,7 @@ pub enum Half {
     Right,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Hash)]
 pub enum Spot {
     Desk(i32),
     Sofa(i32),
@@ -623,6 +625,11 @@ impl Float {
         self.was.as_deref().filter(|_| self.age < COMES).map(|was| (was, 1.0 - self.came()))
     }
 
+    /// What its picture depends on, but not where it is.
+    fn key(&self) -> (&str, Rgb, u8, bool, u64) {
+        (&self.intern.id, self.look.shirt, self.intern.act as u8, self.intern.needs_you, self.look.stir.bits())
+    }
+
     /// Go to another place: here it fades away, and there it comes.
     fn moves_on(&mut self) {
         self.was = None;
@@ -973,6 +980,8 @@ pub struct Office {
     time: f64,
     /// The time of the last step, in Unix seconds.
     now: i64,
+    /// The time of the last picture: in Unix seconds, and on the clocks of this Mac.
+    clock: (i64, i64),
     /// Our own time when that second started: the two clocks do not step together.
     turned: f64,
     opened: bool,
@@ -1010,6 +1019,7 @@ impl Office {
             steps: 0,
             time: 0.0,
             now: 0,
+            clock: (i64::MIN, 0),
             turned: 0.0,
             opened: false,
             mouse: None,
@@ -1473,37 +1483,31 @@ impl Office {
 
     // ── Paint ───────────────────────────────────────────────────
 
-    /// Who sits at a desk and needs you.
-    fn calling(&self) -> impl Iterator<Item = &Worker> {
-        self.workers.iter().filter(|w| w.calls())
-    }
-
     /// Paint the office, and say if the picture is another one than the last.
     pub fn paint(&mut self, c: &mut Canvas, unix: i64) -> bool {
-        let local = crate::local(unix);
-        let (sun, season, drinks) = (Sun::at(local), Season::at(local), season::drinks(local));
-        let places = || (0..self.plan.desks()).map(Spot::Desk).chain((0..self.plan.sofas()).map(Spot::Sofa));
-        let used: Vec<Spot> = places().filter(|s| self.workers.iter().any(|w| w.spot == Some(*s))).collect();
-        let calls: Vec<Spot> = self.calling().filter_map(|w| w.spot).collect();
+        let mut new = std::mem::take(&mut self.stale);
+        // There are more pictures than seconds.
+        if self.clock.0 != unix {
+            let local = crate::local(unix);
+            let today = (Sun::at(local), Season::at(local), season::drinks(local));
+            new |= today != (self.sun, self.season, self.drinks);
+            (self.clock, (self.sun, self.season, self.drinks)) = ((unix, local), today);
+        }
+        let ((sun, season, drinks), local) = ((self.sun, self.season, self.drinks), self.clock.1);
+        let (plan, workers) = (&self.plan, &self.workers);
+        let places = (0..plan.desks()).map(Spot::Desk).chain((0..plan.sofas()).map(Spot::Sofa));
+        new |= renew(&mut self.used, places.filter(|s| workers.iter().any(|w| w.spot == Some(*s))));
+        new |= renew(&mut self.calls, workers.iter().filter(|w| w.calls()).filter_map(|w| w.spot));
         // The television is on for each person who sits there.
         let watches = |w: &Worker| {
-            w.path.is_empty() && matches!(w.spot, Some(Spot::Sofa(i)) if matches!(self.plan.rest(i), Rest::Tv(_)))
+            w.path.is_empty() && matches!(w.spot, Some(Spot::Sofa(i)) if matches!(plan.rest(i), Rest::Tv(_)))
         };
-        let plays = self.workers.iter().filter(|w| w.plays() || watches(w)).filter_map(|w| w.spot).collect();
-        let naps: Vec<Spot> = self.workers.iter().filter(|w| w.naps()).filter_map(|w| w.spot).collect();
+        new |= renew(&mut self.plays, workers.iter().filter(|w| w.plays() || watches(w)).filter_map(|w| w.spot));
+        new |= renew(&mut self.naps, workers.iter().filter(|w| w.naps()).filter_map(|w| w.spot));
         // An intern in front of a desk lamp: only a bit of the lamp would come out behind its head.
         let hides = |f: &Float| f.chair == Some(0) && f.end.is_none() && f.age >= COMES;
-        let helped = self.workers.iter().filter(|w| w.view == 0 && w.works() && w.floats.iter().any(hides));
-        let helped: Vec<Spot> = helped.filter_map(|w| w.spot).collect();
-        let same = (sun, season, drinks) == (self.sun, self.season, self.drinks)
-            && [&used, &calls, &plays, &naps] == [&self.used, &self.calls, &self.plays, &self.naps]
-            && helped == self.helped;
-        let new = std::mem::take(&mut self.stale) || !same;
-        if new {
-            (self.sun, self.season, self.drinks) = (sun, season, drinks);
-            (self.used, self.calls, self.plays, self.naps) = (used, calls, plays, naps);
-            self.helped = helped;
-        }
+        let helped = workers.iter().filter(|w| w.view == 0 && w.works() && w.floats.iter().any(hides));
+        new |= renew(&mut self.helped, helped.filter_map(|w| w.spot));
         if self.plan.style == Style::Pixel {
             let mut art = self.pixels.take().unwrap_or_else(|| Box::new(pixel::Art::new()));
             let changed = art.paint(self, c, unix, new);
@@ -1581,16 +1585,15 @@ impl Office {
         for w in &order {
             for (was, seen) in w.floats.iter().filter_map(Float::left).filter(|(was, _)| was.chair.is_none()) {
                 let place = (was.x as i32 - 24, was.y as i32 - 48, 48, 74);
-                c.same(format_args!("left {} {} {}", hash(&was.intern.id), self.steps, was.look.stir.bits()), |c| {
+                let key = number(("left", &was.intern.id, self.steps, was.look.stir.bits()));
+                c.same(format_args!("{key}"), |c| {
                     c.fade(place, seen, |c| self.paint_float(c, was));
                 });
             }
             for f in w.floats.iter().filter(|f| f.chair.is_none()) {
-                let (seed, (x, y), (lean, legs)) = (hash(&f.intern.id), self.still(f), self.hangs(f));
-                let key = (seed, x.to_bits(), y.to_bits(), f.seated, f.look.shirt, f.intern.act, f.intern.needs_you);
-                let moves = if f.moves() { self.steps } else { 0 };
-                let stir = (f.look.stir.bits(), lean.to_bits(), legs.to_bits());
-                c.same(format_args!("intern {key:?} {moves} {stir:?}"), |c| {
+                let (at, hangs, moves) = (self.still(f), self.hangs(f), if f.moves() { self.steps } else { 0 });
+                let key = number(("intern", f.key(), f.seated, moves, bits(at), bits(hangs)));
+                c.same(format_args!("{key}"), |c| {
                     let seen = if f.left().is_some() { f.came() } else { 1.0 };
                     c.fade((f.x as i32 - 24, f.y as i32 - 48, 48, 74), seen, |c| self.paint_float(c, f));
                 });
@@ -1693,10 +1696,9 @@ impl Office {
             let Some(chair) = f.chair else { continue };
             // The papers of the boss are in the place of its own one.
             let reads = w.papers > 0 && f.view.0 == chair as i32;
-            let key = (hash(&f.intern.id), f.x.to_bits(), f.y.to_bits(), f.view.0, f.view.1.to_bits(), chair);
-            let now = (f.look.shirt, f.intern.act, f.intern.needs_you, reads, f.look.stir.bits());
             let seen = f.seen() * left;
-            c.same(format_args!("help {key:?} {now:?} {}", seen.to_bits()), |c| {
+            let key = ("help", f.key(), bits((f.x, f.y)), f.view.0, bits((f.view.1, seen)), chair, reads);
+            c.same(format_args!("{}", number(key)), |c| {
                 // It comes from the side where the boss is not.
                 let x = f.x - f.view.1 * 3.0 * (1.0 - seen);
                 c.fade((x as i32 - 15, f.y as i32 - 48, 31, 54), seen, |c| self.paint_helper(c, f, x, reads));
@@ -1796,15 +1798,21 @@ impl Office {
 
     /// All that the picture of a body depends on, with the chair. What is on the desk has a key of its own.
     fn person_key(&self, w: &Worker, seed: u64) -> u64 {
-        let (x, y) = (w.x, w.y);
         // The ball is a part of who plays at the left, or alone.
         let game = self.game(w).map(|(game, side)| (side, if game.busy() { self.steps } else { 0 }));
-        let key = (
-            (self.plans, seed, w.spot, w.view, x.to_bits(), y.to_bits(), w.shirt),
-            (&w.person.state, game, w.path.is_empty()),
-            (w.look.stir.bits(), w.upright.to_bits(), w.busy.0, [0, 1].map(|n| w.help(n).to_bits())),
-        );
-        draw::key(format_args!("{key:?}"))
+        let state = match w.person.state {
+            State::Working(act) => (0, act as u8),
+            State::Done { unread } => (1, unread as u8),
+            State::NeedsYou => (2, 0),
+            State::Failed => (3, 0),
+            State::Napping(_) => (4, 0),
+        };
+        // `busy` never holds a bat, and only the card says when a nap ends.
+        number((
+            (self.plans, seed, w.spot, w.view, bits((w.x, w.y)), w.shirt),
+            (state, game, w.path.is_empty()),
+            (w.look.stir.bits(), w.upright.to_bits(), discriminant(&w.busy.0), bits((w.help(0), w.help(1)))),
+        ))
     }
 
     fn paint_whole_person(&self, c: &mut Canvas, w: &Worker, seed: u64) {
@@ -1927,10 +1935,10 @@ impl Office {
         // Only a screen that you see changes with the time.
         let now = if act.is_some() && w.view != 0 { self.second(seed) } else { 0 };
         let key = (
-            (seed, w.view, x.to_bits(), y.to_bits(), shirt, w.papers),
-            (act, now, sips, &team, [0, 1].map(|n| w.help(n).to_bits())),
+            ("things", seed, w.view, bits((x, y)), shirt, w.papers),
+            (act.map(|a| a as u8), now, sips, &team, bits((w.help(0), w.help(1)))),
         );
-        c.same(format_args!("things {key:?}"), |c| {
+        c.same(format_args!("{}", number(key)), |c| {
             room::light_up(c, (x, y), w.view, act, shirt, |g| match act {
                 Some(act) => screen::paint(g, act, now, seed, shirt, &team),
                 None => screen::alarm(g),
@@ -2023,7 +2031,7 @@ impl Office {
     /// How an intern hangs on its balloon: the angle of all of it, and that of its legs. They come after it.
     fn hangs(&self, f: &Float) -> (f32, f32) {
         let seed = hash(&f.intern.id);
-        let t = (self.slow() * 0.75 + (seed % 100) as f64) % std::f64::consts::TAU;
+        let t = rem(self.slow() * 0.75 + (seed % 100) as f64, std::f64::consts::TAU);
         let (lean, legs) = match f.end {
             _ if f.seated => (0.0, 0.0),
             Some((_, t)) => (0.0, 0.12 * (t * 19.0).sin()),
@@ -2303,7 +2311,7 @@ const CONFETTI: [Rgb; 5] = [0xFFB5654F, 0xFFC9A36A, 0xFF6F9A84, 0xFF6C8FB0, 0xFF
 
 /// Now and then somebody drinks some coffee.
 fn sips(time: f64, seed: u64) -> bool {
-    (time + (seed % 211) as f64) % (50 + seed % 30) as f64 <= 3.0
+    rem(time + (seed % 211) as f64, (50 + seed % 30) as f64) <= 3.0
 }
 
 /// Does an intern read this, or has it a screen?
@@ -2335,6 +2343,15 @@ fn colour_of(accounts: &HashMap<String, Account>, id: &str) -> Rgb {
     accounts.get(id).map_or_else(|| spare_colour(id), |a| a.colour)
 }
 
+/// Keep these places. Says if they are other ones than before.
+fn renew(old: &mut Vec<Spot>, now: impl Iterator<Item = Spot> + Clone) -> bool {
+    let other = now.clone().ne(old.iter().copied());
+    if other {
+        *old = now.collect();
+    }
+    other
+}
+
 fn wants_desk(s: &State) -> bool {
     matches!(s, State::Working(_) | State::NeedsYou)
 }
@@ -2345,6 +2362,17 @@ fn span(seconds: i64) -> String {
         s @ 3600..172_800 => format!("{}h", s / 3600),
         s => format!("{}d", s / 86400),
     }
+}
+
+/// A number for all that a part of the picture depends on. To write it all as text first takes much longer.
+fn number(all: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    all.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn bits((x, y): (f32, f32)) -> (u32, u32) {
+    (x.to_bits(), y.to_bits())
 }
 
 /// Is this point in a box around the feet of somebody: so far to each side, up and down?

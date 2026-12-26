@@ -135,6 +135,15 @@ pub fn ease(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// Exactly `x % y`, for numbers that are not below 0. The one of macOS takes longer each day that the office is
+/// open: here the processor does it in some steps, without a rounding.
+pub fn rem(x: f64, y: f64) -> f64 {
+    debug_assert!(x >= 0.0 && x / y < 9e15);
+    let left = (-(x / y).trunc()).mul_add(y, x);
+    // The division can go up to the next whole number.
+    if left < 0.0 { left + y } else { left }
+}
+
 /// A number from -1 to 1 that is always the same for this seed and `n`.
 fn dice(seed: u64, n: i64) -> f32 {
     let h = (seed ^ (n as u64).wrapping_mul(0x9E3779B97F4A7C15)).wrapping_mul(0xBF58476D1CE4E5B9);
@@ -301,6 +310,19 @@ mod tests {
                 for (a, b) in before.iter().zip(after) {
                     assert!((a - b).abs() < 0.25, "{before:?} {after:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rest_is_exact() {
+        for n in 0..200_000_u64 {
+            let h = crate::draw::hash(&n.to_string());
+            let y = [TAU as f64, std::f64::consts::TAU, 0.1, 39.7, 1052.0][n as usize % 5];
+            // Also just below, on and just above a multiple.
+            let whole = (h >> 44) as f64 * y;
+            for x in [(h >> 16) as f64, (h >> 20) as f64 / 1e4, whole, whole.next_down().max(0.0), whole.next_up()] {
+                assert_eq!(rem(x, y).to_bits(), (x % y).to_bits(), "{x} % {y}");
             }
         }
     }

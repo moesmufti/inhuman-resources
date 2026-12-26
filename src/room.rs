@@ -4,17 +4,18 @@
 
 use std::f64::consts::TAU;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use crate::draw::{Canvas, Light, Paint, Pen, Rgb, Shape, alpha, hash, hi, lo, mix, tone};
 use crate::feed::{Act, Limit};
-use crate::motion::{drift, ease};
+use crate::motion::{drift, ease, rem};
 use crate::office::{CORRIDOR, Half, Plan, Rest, Spot};
-use crate::season::{self, Season};
+use crate::season::Season;
 use crate::tokens::Tokens;
 use crate::{battery, board, props, screen};
 
 /// Where the sun is: its height in steps (below 0 at night), and if it is past noon.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Hash)]
 pub struct Sun {
     height: i32,
     pub past_noon: bool,
@@ -324,6 +325,9 @@ pub fn ground_shadow(c: &mut Canvas, x: f32, y: f32, half: f32) {
     c.haze((x - half, y - 1.6, half * 2.0, 2.6), 1.3, half * 0.32 + 1.0, alpha(SHADOW, 0.55));
 }
 
+/// A number for each flake of snow, and for each leaf.
+static FLAKES: LazyLock<[u64; 70]> = LazyLock::new(|| std::array::from_fn(|n| hash(&format!("flake {n}"))));
+
 /// The parts of the room that move by themselves. `t` counts seconds. A game without players is off.
 /// `cuckoo`: a routine just started.
 pub fn alive(c: &mut Canvas, p: &Plan, season: Season, plays: &[Spot], (local, t): (i64, f64), cuckoo: bool) {
@@ -335,18 +339,23 @@ pub fn alive(c: &mut Canvas, p: &Plan, season: Season, plays: &[Spot], (local, t
         WIN_TOP + 1.6 < y && y < end - 1.4 && glass.iter().any(clear) && inside.iter().all(free)
     };
     let falls = season.falls();
-    for (n, colour) in falls.iter().cycle().take(if season.snows() { 70 } else { 14 }).enumerate() {
-        let h = hash(&format!("flake {n}"));
+    let count = if season.snows() { 70 } else { 14 };
+    for ((n, h), colour) in FLAKES.iter().enumerate().take(count).zip(falls.iter().cycle()) {
         let (high, near) = ((end - WIN_TOP) as f64, n % 3);
         // What is near falls faster, and all of it goes a bit from side to side.
-        let down = (t * [2.6, 1.7, 1.1][near] + (h >> 16) as f64 % high) % high;
-        let aside = ((t * 0.4 + n as f64) % std::f64::consts::TAU).sin() as f32 * 1.2;
+        let down = rem(t * [2.6, 1.7, 1.1][near] + rem((h >> 16) as f64, high), high);
+        let aside = rem(t * 0.4 + n as f64, TAU).sin() as f32 * 1.2;
         let fine = |v: f32| (v * c.fine * 3.0).round() / (c.fine * 3.0);
         let (x, y) = (fine((h % p.w as u64) as f32 + aside), fine(WIN_TOP + down as f32));
-        if outside(x, y) {
+        let (shape, colour) = if outside(x, y) {
             let (rx, ry) = if season.snows() { (0.55, 0.55) } else { (0.95, 0.6) };
-            c.in_soft_light(|c| c.fill(&Shape::disc(x, y, rx, ry), alpha(*colour, 0.75)));
-        }
+            (Shape::disc(x, y, rx, ry), alpha(*colour, 0.75))
+        } else {
+            // Nothing to see, but the next picture has the same number of shapes: so `Canvas::again` finds what
+            // changed without a search.
+            (Shape::rect(n as f32, 0.0, 0.1, 0.1), 0)
+        };
+        c.in_soft_light(|c| c.fill(&shape, colour));
     }
     if season == Season::NewYear && Sun::at(local).light() < 0.3 {
         // One rocket at a time above each part of the city: it opens slowly and it fades.
@@ -378,7 +387,7 @@ pub fn alive(c: &mut Canvas, p: &Plan, season: Season, plays: &[Spot], (local, t
         }
     }
     clock_hands(c, p.pier(), local, cuckoo.then_some(0.5 + 0.5 * drift(t, 1.6, 3)));
-    for (extra, x, y, _) in things(p, (season, season::drinks(local)), plays).filter(|e| e.3) {
+    for (extra, x, y, _) in games(p, plays).filter(|e| e.3) {
         extra.alive(c, x as f32, y as f32, t);
     }
 }

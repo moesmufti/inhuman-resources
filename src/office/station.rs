@@ -770,9 +770,8 @@ impl Office {
         }
         for w in &order {
             for f in w.floats.iter().filter(|f| f.seated) {
-                let (seed, (x, y)) = (hash(&f.intern.id), self.still(f));
-                let key = (seed, x.to_bits(), y.to_bits(), f.look.shirt, f.intern.act, f.intern.needs_you);
-                c.same(format_args!("bench {key:?} {day} {}", f.look.stir.bits()), |c| self.at_bench(c, s, f));
+                let key = number(("bench", f.key(), bits(self.still(f)), day.to_bits()));
+                c.same(format_args!("{key}"), |c| self.at_bench(c, s, f));
             }
         }
         for (t, (x, y)) in self.workers.iter().filter_map(|w| w.party) {
@@ -904,15 +903,13 @@ impl Office {
                 for w in order.iter().filter(here) {
                     // Also who is not in front of this floor: a line can go to its hand.
                     let floats = w.floats.iter().fold(0_u64, |all, f| {
-                        let (seed, (x, y)) = (hash(&f.intern.id), self.still(f));
                         let end = f.end.map(|e| (e.0, e.1.to_bits()));
-                        let key = (seed, x.to_bits(), y.to_bits(), f.look.shirt, f.intern.act, f.intern.needs_you, end);
-                        let stir = f.look.stir.bits();
-                        all.rotate_left(7)
-                            ^ draw::key(format_args!("{key:?} {:?} {} {stir}", self.drift(f), f.age.min(1.0)))
+                        let at = (bits(self.still(f)), bits(self.drift(f)));
+                        all.rotate_left(7) ^ number((f.key(), at, end, f.age.min(1.0).to_bits()))
                     });
-                    let at = (w.works(), w.calls(), w.view, w.x.to_bits(), w.y.to_bits(), w.ring, self.sun);
-                    c.same(format_args!("outside {floor:?} {floats} {at:?}"), |c| self.paint_team(c, w, &team(w)));
+                    let at = (w.works(), w.calls(), w.view, bits((w.x, w.y)), bits(w.ring), self.sun);
+                    let key = number(("outside", floor.to_bits(), floats, at));
+                    c.same(format_args!("{key}"), |c| self.paint_team(c, w, &team(w)));
                 }
             });
         }
@@ -941,7 +938,7 @@ impl Office {
         let m = if leads || f.x < boss.map_or(0.0, |w| w.x) { 1.0 } else { -1.0 };
         let lost = if let Some((false, t)) = f.end { t * 0.16 } else { 0.0 };
         // Slowly to one side and back, each at its own moment.
-        let t = (self.slow() * 0.31 + (seed % 100) as f64) % std::f64::consts::TAU;
+        let t = rem(self.slow() * 0.31 + (seed % 100) as f64, std::f64::consts::TAU);
         (m, ((seed >> 9) % 100) as f32 / 100.0 * 0.6 - 0.3 + self.whole(1.3 * t.sin() as f32) / 16.0 + lost)
     }
 
@@ -1030,8 +1027,8 @@ impl Office {
         let seed = hash(&w.person.id);
         // The stones above who failed always fall.
         let falls = if w.path.is_empty() && w.person.state == State::Failed { self.steps / SMALL_STEPS } else { 0 };
-        let key = (self.person_key(w, seed), holds(w), self.sun, self.drinks, falls);
-        c.same(format_args!("crew {key:?}"), |c| {
+        let key = number((self.person_key(w, seed), holds(w), self.sun, self.drinks, falls));
+        c.same(format_args!("crew {key}"), |c| {
             let (x, y) = (w.x, w.y);
             // Who is behind a desk: the desk stays in front of the person.
             let near = |i: &i32| {
@@ -1054,7 +1051,7 @@ impl Office {
         });
         if w.works() && !w.calls() {
             self.paint_things(c, w, seed);
-            c.same(format_args!("line {key:?}"), |c| self.inside_line(c, w));
+            c.same(format_args!("line {key}"), |c| self.inside_line(c, w));
         }
     }
 

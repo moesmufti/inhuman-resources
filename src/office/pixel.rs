@@ -133,7 +133,7 @@ impl Painter<'_> {
 
     /// All that can change without a new room.
     fn paint(&self, c: &mut Canvas, unix: i64) {
-        let local = crate::local(unix);
+        let local = self.clock.1;
         let cuckoo = (0..CUCKOO).contains(&(unix - self.routine));
         room::alive(c, &self.plan, &self.art.things, self.season, &self.used, (local, self.second(0)), cuckoo);
         for dock in &self.plan.docks {

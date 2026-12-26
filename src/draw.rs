@@ -26,8 +26,8 @@ pub struct Canvas {
     pub lit: bool,
     /// How much of that light counts.
     soft: Soft,
-    /// The light of `Soft::Colour` and `Soft::Half`, where a shape asked for it, and for which light that is.
-    dim: [Vec<u32>; 2],
+    /// The light as each `Soft` makes it, in the rows where a shape asked for it, and for which light that is.
+    dim: [Vec<u32>; 3],
     dim_of: Option<Rc<Light>>,
     /// Paint all solid shapes in this one colour: the edge of light around somebody.
     pub flat: Option<Rgb>,
@@ -56,6 +56,42 @@ struct Desk {
     rows: Vec<i32>,
     /// From where to where the shape goes in each row.
     sides: Vec<[i32; 2]>,
+}
+
+impl Desk {
+    /// Paint what `rows` says, and make it zero again. For a row, `hue` gives the colours of each four pixels
+    /// and their light.
+    #[inline(never)]
+    fn paint<H: Fn(usize) -> [[u32; 4]; 2]>(
+        &mut self,
+        px: &mut [Rgb],
+        wide: usize,
+        [from_x, top, to_x]: [i32; 3],
+        hue: impl Fn(i32) -> H,
+    ) {
+        let zero = from_x & !3;
+        let long = (to_x - zero) as usize + 4;
+        for ((y, row), &[left, right]) in (top..).zip(self.rows.chunks_exact_mut(long)).zip(&self.sides) {
+            if left >= right {
+                row[(from_x - zero) as usize] = 0;
+                continue;
+            }
+            let (from, hue) = (left as usize / 4, hue(y));
+            let line = px[y as usize * wide + from * 4..].as_chunks_mut::<4>().0;
+            let more = row[from * 4 - zero as usize..].as_chunks_mut::<4>().0;
+            let last = (right as usize - 1) / 4 - from;
+            let (line, more) = (&mut line[..=last], &mut more[..=last]);
+            // What is after the end of this part stays.
+            let after = line[last];
+            let mut sum = 0;
+            for (x, (at, more)) in line.iter_mut().zip(more).enumerate() {
+                *at = four(*at, hue(from + x), &mut sum, std::mem::take(more));
+            }
+            let end = (right as usize - 1) % 4;
+            line[last] = std::array::from_fn(|n| if n <= end { line[last][n] } else { after[n] });
+            row[(right - zero) as usize..][..2].fill(0);
+        }
+    }
 }
 
 /// A part of a picture, from the left and the top to the right and the end.
@@ -600,57 +636,36 @@ impl Canvas {
         if let Some(light) = light
             && self.dim_of.as_ref().is_none_or(|of| !Rc::ptr_eq(of, light))
         {
-            self.dim = [vec![0; light.map.len()], vec![0; light.map.len()]];
+            self.dim = Default::default();
             self.dim_of = Some(light.clone());
         }
-        let across = matches!(paint, Paint::Across(..));
-        let (wide, soft) = ((self.w as f32 * f).ceil() as usize, self.soft);
-        for ((y, row), &[left, right]) in (top..).zip(rows.chunks_exact_mut(long)).zip(sides.iter()) {
-            if left >= right {
-                row[(from_x - zero) as usize] = 0;
-                continue;
+        let (wide, soft, place) = ((self.w as f32 * f).ceil() as usize, self.soft as usize, [from_x, top, to_x]);
+        let (long, halved) = light.map_or((0, 0), |l| (l.long(), l.halved));
+        if let Some(light) = light {
+            light.make(&mut self.dim[soft], self.soft, top..end);
+        }
+        let dim = |y: i32| &self.dim[soft][(y as usize >> halved) * long..][..long];
+        let down = |y: i32| [paint.at(0.0, (y as f32 + 0.5) / f); 4];
+        // The two that come most have their own loop.
+        match (paint, light) {
+            (Paint::Flat(_) | Paint::Down(..), None) => self.desk.paint(&mut self.px, wide, place, |y| {
+                let c = down(y);
+                move |_| [c, PLAIN]
+            }),
+            (Paint::Flat(_) | Paint::Down(..), Some(_)) if halved == 1 => {
+                self.desk.paint(&mut self.px, wide, place, |y| {
+                    let (c, dim) = (down(y), dim(y).as_chunks::<2>().0);
+                    move |x| [c, [dim[x][0], dim[x][0], dim[x][1], dim[x][1]]]
+                });
             }
-            let mut c = [paint.at(0.0, (y as f32 + 0.5) / f); 4];
-            let mut lights = light.map(|l| {
-                let from = (y as usize >> l.halved) * l.wide;
-                (&l.map[from..][..l.wide], &mut self.dim[(soft == Soft::Half) as usize][from..][..l.wide], l.halved)
-            });
-            let (mut x, mut sum) = (left & !3, 0);
-            let line = self.px[y as usize * wide + x as usize..].as_chunks_mut().0;
-            let more = row[(x - zero) as usize..].as_chunks_mut().0;
-            for (at, more) in line.iter_mut().zip(more).take((right - x + 3) as usize / 4) {
-                if across {
+            _ => self.desk.paint(&mut self.px, wide, place, |y| {
+                move |x| {
                     // Two pixels next to each other have the same colour.
-                    let [a, b] = [1.0, 3.0].map(|n| paint.at((x as f32 + n) / f, 0.0));
-                    c = [a, a, b, b];
+                    let [a, b] = [1, 3].map(|n| paint.at((x * 4 + n) as f32 / f, (y as f32 + 0.5) / f));
+                    let light = light.map_or(PLAIN, |_| std::array::from_fn(|n| dim(y)[(x * 4 + n) >> halved]));
+                    [[a, a, b, b], light]
                 }
-                let mut hue = c;
-                if let Some((map, dim, halved)) = &mut lights {
-                    let mut at = |n: usize| {
-                        let n = ((x as usize + n) >> *halved).min(map.len() - 1);
-                        if soft == Soft::All {
-                            return map[n];
-                        }
-                        if dim[n] == 0 {
-                            dim[n] = soft.of(map[n]);
-                        }
-                        dim[n]
-                    };
-                    let light = if *halved == 1 {
-                        let (a, b) = (at(0), at(2));
-                        [a, a, b, b]
-                    } else {
-                        [0, 1, 2, 3].map(at)
-                    };
-                    hue = std::array::from_fn(|n| shade(c[n], light[n]));
-                }
-                let cover = covers(&mut sum, more);
-                // Not what is after the end of this part.
-                let cover = std::array::from_fn(|n| if x + (n as i32) < right { cover[n] } else { 0 });
-                *at = four(*at, hue, cover);
-                x += 4;
-            }
-            row[(right - zero) as usize..][..2].fill(0);
+            }),
         }
     }
 
@@ -1288,7 +1303,7 @@ impl List {
         let (mut now, mut then) = (&self.ops[..self.ops.len() - end], &last.ops[..last.ops.len() - end]);
         // Mostly the changes are other shapes in the same places of the list: go to the next that is the same.
         while let Some(n) = now.iter().zip(then).position(same) {
-            now[..n].iter().chain(&then[..n]).for_each(|op| join(parts, op.place));
+            now[..n].iter().zip(&then[..n]).for_each(|(a, b)| [a, b].iter().for_each(|op| join(parts, op.place)));
             let n = n + now[n..].iter().zip(&then[n..]).take_while(|p| same(*p)).count();
             (now, then) = (&now[n..], &then[n..]);
         }
@@ -1312,6 +1327,26 @@ impl List {
 }
 
 impl Light {
+    /// How long a row is in what `make` makes: with room for four pixels after its end, because they go in fours.
+    fn long(&self) -> usize {
+        self.wide + 4
+    }
+
+    /// Put the light of these rows of pixels in `all`, as `soft` makes it, when it is not there yet.
+    fn make(&self, all: &mut Vec<u32>, soft: Soft, rows: std::ops::Range<i32>) {
+        if all.is_empty() {
+            *all = vec![0; self.map.len() / self.wide * self.long()];
+        }
+        for y in rows.start as usize >> self.halved..=(rows.end as usize - 1) >> self.halved {
+            let (row, of) = (&mut all[y * self.long()..][..self.long()], &self.map[y * self.wide..][..self.wide]);
+            if row[0] == 0 {
+                // The first bits say that it is there.
+                row.fill(soft.of(of[self.wide - 1]) | 0x80 << 24);
+                row.iter_mut().zip(of).for_each(|(to, l)| *to = soft.of(*l) | 0x80 << 24);
+            }
+        }
+    }
+
     /// The parts of the picture where the light is not the same.
     fn changes(&self, new: &Light) -> impl Iterator<Item = Place> {
         const SIDE: usize = 32;
@@ -1334,8 +1369,12 @@ impl Light {
 pub fn join(parts: &mut Vec<Place>, mut place: Place) {
     const PART: i64 = 500;
     let size = |[left, top, right, end]: Place| (right - left) as i64 * (end - top) as i64;
+    // Mostly it is in the last part, with the other shapes of the same person.
+    if parts.last().is_some_and(|p| both(*p, place) == *p) {
+        return;
+    }
     if place[0] < place[2] && place[1] < place[3] {
-        while let Some(n) = parts.iter().position(|p| size(both(*p, place)) <= size(*p) + size(place) + PART) {
+        while let Some(n) = parts.iter().rposition(|p| size(both(*p, place)) <= size(*p) + size(place) + PART) {
             place = both(parts.swap_remove(n), place);
         }
         parts.push(place);
@@ -1368,6 +1407,7 @@ impl From<Rgb> for Paint {
 }
 
 impl Paint {
+    #[inline(always)]
     fn at(&self, x: f32, y: f32) -> Rgb {
         let (v, a, from, b, to) = match *self {
             Paint::Flat(c) => return c,
@@ -1381,6 +1421,7 @@ impl Paint {
 }
 
 /// A colour in this light.
+#[cfg(any(test, not(target_arch = "aarch64")))]
 fn shade(c: Rgb, light: u32) -> Rgb {
     let ch = |s: u32| (((c >> s & 255) * (light >> s & 255)) >> 7).min(255) << s;
     c & 0xFF000000 | ch(16) | ch(8) | ch(0)
@@ -1469,18 +1510,53 @@ impl<'a> Pen<'a> {
 /// A pixel that is covered. In whole numbers a part of the picture is exactly the same as all of it.
 const FULL: i32 = 1 << 16;
 
-/// How much of four pixels is covered.
-fn covers(sum: &mut i32, more: &mut [i32; 4]) -> [u32; 4] {
-    let [a, b, c, d] = std::mem::take(more);
-    let two = [a, a + b, c, c + d];
-    let all = [two[0], two[1], two[1] + two[2], two[1] + two[3]].map(|n| n + *sum);
-    *sum = all[3];
-    all.map(|n| n.unsigned_abs().min(FULL as u32))
+/// The light that leaves four colours as they are.
+const PLAIN: [u32; 4] = [0x8080_8080; 4];
+
+/// Four pixels in one go: the colours `c` in their light over what is there. `more` says how much more of a
+/// pixel is covered than of the one before, and `sum` is what was covered of the last one.
+#[cfg(any(test, not(target_arch = "aarch64")))]
+fn plain_four(under: [Rgb; 4], [c, light]: [[u32; 4]; 2], sum: &mut i32, more: [i32; 4]) -> [Rgb; 4] {
+    std::array::from_fn(|n| {
+        *sum += more[n];
+        let cover = sum.unsigned_abs().min(FULL as u32);
+        blend(under[n], shade(c[n], light[n]), ((c[n] >> 24) * cover + FULL as u32 / 2) >> 16)
+    })
 }
 
-/// Four pixels in one go, without a question about each of them.
-fn four(under: [Rgb; 4], c: [Rgb; 4], cover: [u32; 4]) -> [Rgb; 4] {
-    std::array::from_fn(|n| blend(under[n], c[n], ((c[n] >> 24) * cover[n] + FULL as u32 / 2) >> 16))
+#[cfg(not(target_arch = "aarch64"))]
+use plain_four as four;
+
+/// The same in the instructions of an Apple chip. Most of the work of a picture is here.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn four(under: [Rgb; 4], [c, light]: [[u32; 4]; 2], sum: &mut i32, more: [i32; 4]) -> [Rgb; 4] {
+    use std::arch::aarch64::*;
+    // All of these are 16 bytes, and an Apple chip always has these instructions.
+    unsafe {
+        let (under, light) = (vld1q_u8(under.as_ptr().cast()), vld1q_u8(light.as_ptr().cast()));
+        let (c, more, zero) = (vld1q_u32(c.as_ptr()), vld1q_s32(more.as_ptr()), vdupq_n_s32(0));
+        let two = vaddq_s32(more, vextq_s32::<3>(zero, more));
+        let all = vaddq_s32(vaddq_s32(two, vextq_s32::<2>(zero, two)), vdupq_n_s32(*sum));
+        *sum = vgetq_lane_s32::<3>(all);
+        let cover = vminq_u32(vreinterpretq_u32_s32(vabsq_s32(all)), vdupq_n_u32(FULL as u32));
+        // From 0 to 256, two times in each pixel.
+        let a = vrshrq_n_u32::<16>(vmulq_u32(vshrq_n_u32::<24>(c), cover));
+        let a = vsraq_n_u32::<7>(a, a);
+        let a = vsliq_n_u32::<16>(a, a);
+        let c = vreinterpretq_u8_u32(c);
+        let low = vqshrn_n_u16::<7>(vmull_u8(vget_low_u8(c), vget_low_u8(light)));
+        let c = vqshrn_high_n_u16::<7>(low, vmull_high_u8(c, light));
+        // `under * 256 + (c - under) * a` always fits, also when a step on the way does not.
+        let (low, high) = (vget_low_u8(under), vget_high_u8(under));
+        let a = [vzip1q_u32(a, a), vzip2q_u32(a, a)].map(|a| vreinterpretq_u16_u32(a));
+        let low = vmlaq_u16(vshll_n_u8::<8>(low), vsubl_u8(vget_low_u8(c), low), a[0]);
+        let high = vmlaq_u16(vshll_n_u8::<8>(high), vsubl_u8(vget_high_u8(c), high), a[1]);
+        let out = vuzp2q_u8(vreinterpretq_u8_u16(low), vreinterpretq_u8_u16(high));
+        let mut to = [0; 4];
+        vst1q_u32(to.as_mut_ptr(), vorrq_u32(vreinterpretq_u32_u8(out), vdupq_n_u32(0xFF << 24)));
+        to
+    }
 }
 
 /// `c` over `under`, with `a` from 0 to 255. Two channels in one go.
@@ -1550,6 +1626,28 @@ pub fn hash(s: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_pixels_in_one_go_are_the_same_as_one_by_one() {
+        let mut key = Key(7);
+        let mut next = || {
+            key.add(1, 2);
+            key.0 as u32
+        };
+        for n in 0..200_000 {
+            let mut any = || std::array::from_fn(|_| next());
+            let (under, mut c, light, more): ([u32; 4], [u32; 4], [u32; 4], [u32; 4]) = (any(), any(), any(), any());
+            if n % 2 == 0 {
+                c = c.map(|c| c | 0xFF << 24);
+            }
+            // From nothing to more than a whole pixel, up and down.
+            let more =
+                more.map(|m| (m % (3 * FULL as u32)) as i32 >> (n % 17)).map(|m| if m % 2 == 0 { m } else { -m });
+            let (mut a, mut b) = (more[0] / 2, more[0] / 2);
+            assert_eq!(four(under, [c, light], &mut a, more), plain_four(under, [c, light], &mut b, more));
+            assert_eq!(a, b);
+        }
+    }
 
     #[test]
     fn wrapped_text_stays_inside_its_width() {
