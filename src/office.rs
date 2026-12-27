@@ -11,7 +11,7 @@ use crate::battery::Dock;
 use crate::board;
 use crate::draw::{Canvas, Paint, Pen, Rgb, Shape, Slate, WHITE, alpha, hash, hi, lo, mix, tone};
 use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State, spare_colour};
-use crate::motion::{Game, LIFT, SIT, STRIDE, Stir, WALK, arc, drift, ease, rem};
+use crate::motion::{Bench, Game, LIFT, SIT, STRIDE, Stir, WALK, arc, drift, ease, rem};
 use crate::people::{self, Arm, Look, Pose};
 use crate::props;
 use crate::room::{self, Sun};
@@ -30,6 +30,8 @@ const CHAIRS: usize = 2;
 /// How long it takes to roll to the desk, and to leave it.
 const COMES: f32 = 0.7;
 const BENCH_SEATS: usize = 15;
+/// The seats in one row of a bench.
+const ROW: usize = 5;
 /// The cat has its own lane, between the desks and the lounge.
 const LANE: i32 = 14;
 /// Who waits for you for so many seconds gets the cat.
@@ -207,8 +209,8 @@ pub struct Table {
 
 impl Table {
     fn seat(&self, n: usize) -> (f32, f32) {
-        let column = n / BENCH_SEATS * 5 + n % 5;
-        let row = n % BENCH_SEATS / 5;
+        let column = n / BENCH_SEATS * ROW + n % ROW;
+        let row = n % BENCH_SEATS / ROW;
         ((self.x + 48 + column as i32 * 16) as f32, (self.y - 48 + row as i32 * 20) as f32)
     }
 }
@@ -913,6 +915,26 @@ impl Worker {
         }
     }
 
+    /// What each intern does when it is at the benches. Now and then two neighbours have a chat.
+    fn at_benches(&self, time: f64) -> Vec<Bench> {
+        let alone = |f: &Float| match hash(&f.intern.id) {
+            _ if !f.seated || f.intern.needs_you => Bench::Works,
+            seed if sips(time, seed) => Bench::Drinks,
+            seed => Bench::alone(time, seed, f.intern.act == Act::Think),
+        };
+        let mut all: Vec<Bench> = self.floats.iter().map(alone).collect();
+        let seated: Vec<usize> = (0..all.len()).filter(|n| self.floats[*n].seated).collect();
+        let seed = hash(&self.person.id);
+        for (n, row) in seated.chunks(ROW).enumerate() {
+            let Some((left, two)) = Bench::chat(time, seed.rotate_left(11 * n as u32), row.len()) else { continue };
+            let places = [row[left], row[left + 1]];
+            if places.iter().all(|n| !self.floats[*n].intern.needs_you) {
+                places.iter().zip(two).for_each(|(n, bench)| all[*n] = bench);
+            }
+        }
+        all
+    }
+
     /// While it walks, the balloons go above it.
     fn view_at_rest(&self) -> i32 {
         if self.works() { self.view } else { 0 }
@@ -1469,11 +1491,14 @@ impl Office {
             }
             w.party = w.party.map(|(t, at)| (t + dt, at)).filter(|(t, _)| *t < PARTY);
             float_on(w, &self.plan, &outside, self.time, dt);
-            for f in w.floats.iter_mut().filter(|_| self.plan.style != Style::Pixel) {
+            // The pixel style has no small movements: it paints these at once.
+            let doing = if self.plan.style == Style::Pixel { vec![] } else { w.at_benches(self.time) };
+            for (f, bench) in w.floats.iter_mut().zip(doing) {
                 let seed = hash(&f.intern.id);
                 if (self.steps + seed).is_multiple_of(SMALL_STEPS) {
-                    let types = !on_paper(f.intern.act) && has_work(f.intern.act);
-                    f.look.stir = Stir::at_work(self.time, seed, types).round(self.plan.fine);
+                    let types = !on_paper(f.intern.act) && has_work(f.intern.act) && bench == Bench::Works;
+                    let aside = f.look.stir.aside.go(bench, SMALL_STEPS as f32 * dt);
+                    f.look.stir = Stir { aside, ..Stir::at_work(self.time, seed, types) }.round(self.plan.fine);
                 }
             }
         }
@@ -2816,6 +2841,38 @@ mod tests {
             assert_eq!(o.workers[0].papers, 41);
             assert!(o.workers[0].floats.iter().all(|f| !f.seated));
         });
+    }
+
+    #[test]
+    fn neighbours_in_a_large_team_chat_but_not_with_who_needs_you() {
+        let mut o = office(Style::Studio);
+        o.resize(1600, 900);
+        let mut crew: Vec<Intern> = (0..18).map(|i| intern(&format!("i{i}"), None, None)).collect();
+        crew[7].needs_you = true;
+        o.update(news(vec![person("lead", WORK, crew)]));
+        let (mut chats, mut drinks) = (0, 0);
+        for _ in 0..180 * STEPS_PER_SECOND {
+            o.tick(0);
+            assert!(!o.lively(), "it needs no quick pictures");
+            let w = &o.workers[0];
+            let now = w.at_benches(o.time);
+            assert_eq!(now[7], Bench::Works, "who needs you sits still");
+            for (n, bench) in now.iter().enumerate() {
+                let Bench::Chats(side, _) = *bench else { continue };
+                let other = if side > 0.0 { n + 1 } else { n - 1 };
+                assert!(matches!(now[other], Bench::Chats(back, _) if back == -side), "{n} talks to nobody");
+                assert_eq!(w.floats[n].y, w.floats[other].y, "in the same row");
+                assert_eq!((w.floats[n].x - w.floats[other].x).abs(), 16.0);
+                chats += 1;
+            }
+            drinks += now.iter().filter(|b| **b == Bench::Drinks).count();
+        }
+        let part = chats as f32 / (180 * STEPS_PER_SECOND * 18) as f32;
+        assert!((0.05..0.3).contains(&part) && drinks > 0, "most of them work: {part}");
+        // Without a bench it is all over.
+        o.update(news(vec![person("lead", WORK, vec![intern("i1", None, None), intern("i2", None, None)])]));
+        run(&mut o, 2.0);
+        assert!(o.workers[0].floats.iter().all(|f| f.look.stir.aside == Default::default()));
     }
 
     #[test]

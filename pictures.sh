@@ -16,19 +16,29 @@ shot() {
   shift
   "$bin" --demo --shot "$tmp/$name.png" --size 1600x900 --after 9 "$@"
 }
-# The full picture at half the size (with the name of a way to scale it), and a part of it at the full size (width:height:left:top).
-half() { ffmpeg -loglevel error -y -i "$tmp/$1.png" -vf "scale=iw/2:ih/2:flags=${2:-area}" "$out/$1.png"; }
+# The full picture at half the size, and a part of it at the full size (width:height:left:top).
+half() { ffmpeg -loglevel error -y -i "$tmp/$1.png" -vf "scale=iw/2:ih/2:flags=area" "$out/$1.png"; }
 part() { ffmpeg -loglevel error -y -i "$tmp/$2.png" -vf "crop=$3" "$out/$1.png"; }
 
-# The film: 12 seconds of a day in June.
-i=0
-while [ $i -lt 96 ]; do
-  echo "$(printf %03d $i) $(awk -v i="$i" 'BEGIN { print 27 + i / 8 }')"
-  i=$((i + 1))
-done | xargs -P 6 -L 1 sh -c '"$0" --demo --shot "$1/film$2.png" --size 1600x900 --after "$3" --date 2026-06-10 --clock 14:30' "$bin" "$tmp"
-ffmpeg -loglevel error -y -framerate 8 -i "$tmp/film%03d.png" -loop 0 -vf \
-  "scale=800:450:flags=area,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
-  "$out/office.gif"
+# A film of a day in June: name, style, first second, seconds, pictures per second, and what to do with each picture.
+film() {
+  mkdir "$tmp/$1"
+  i=0
+  while [ $i -lt $(($4 * $5)) ]; do
+    echo "$(printf %03d $i) $(awk -v i="$i" -v from="$3" -v rate="$5" 'BEGIN { print from + i / rate }')"
+    i=$((i + 1))
+  done | xargs -P 6 -L 1 sh -c '"$0" --demo --shot "$1/$3.png" --style "$2" --size 1600x900 --after "$4" --date 2026-06-10 --clock 14:30' \
+    "$bin" "$tmp/$1" "$2"
+  ffmpeg -loglevel error -y -framerate "$5" -i "$tmp/$1/%03d.png" -loop 0 -vf \
+    "$6,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
+    "$out/$1.gif"
+}
+film office studio 27 12 8 scale=800:450:flags=area
+# One pixel of the art of the pixel style is a square, so it stays sharp.
+film pixel pixel 27 12 8 scale=800:450:flags=neighbor
+film station station 27 12 8 scale=800:450:flags=area
+# A large team at its desks, from close by.
+film team studio 6 12 10 crop=590:270:1005:418
 
 # The day.
 shot day --date 2026-06-10 --clock 14:30
@@ -49,13 +59,8 @@ for name in day dusk night spring easter kingsday halloween winter christmas new
   half $name
 done
 
-# The pixel style: one pixel of its art is a square, so it stays sharp.
-shot pixel --style pixel --date 2026-06-10 --clock 14:30
-half pixel neighbor
-# The space station.
-shot station --style station --date 2026-06-10 --clock 14:30
+# The space station in the dark.
 shot station-night --style station --date 2026-06-10 --clock 23:30
-half station
 half station-night
 
 # Who is who.

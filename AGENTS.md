@@ -54,6 +54,8 @@
     the snoozed threads, and the bird of the clock is a routine that starts. In the station these are the
     towns on the night side of the Earth, and the probe. Keep these meanings: do not use the cat, a bright
     window, a town, the bird or the probe for something else.
+    A chat, a hand at the head or a mug at the benches (`Bench` in `src/motion.rs`) means nothing: there is
+    at most one chat in a row, most of the team just works, and who needs you does not join.
 14. There are three styles: `studio` (the first one), `pixel` and `station`. Who is where, and what that
     means, is one time in `src/office.rs`, for all. `src/office/pixel/` only paints, and so do
     `src/room.rs`, `src/people.rs`, `src/screen.rs` and `src/props.rs` for the studio, and

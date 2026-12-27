@@ -287,6 +287,9 @@ const MINI: [&str; 12] = [
     "..kk.kk..",
 ];
 
+/// The head of an intern who looks to the right: it takes the place of the first rows.
+const ASIDE: [&str; 5] = ["..hhhhh..", ".hhhhhhh.", ".hhhssss.", ".hhhsese.", ".hhhssss."];
+
 /// How one employee looks: a sheet of 8 frames (walk 0-2, type 3-4, read 5-6, sit 7) by 3 views
 /// (front, back, right).
 pub struct Look {
@@ -339,9 +342,23 @@ fn palette(seed: u64) -> (Rgb, &'static [Rgb; 10], Rgb) {
     (hair_colour, skin, pants)
 }
 
-pub fn mini(seed: u64, shirt: Rgb) -> Sprite {
+/// An intern: from the front, and with the head to the right.
+pub struct Mini {
+    pub front: Sprite,
+    pub aside: Sprite,
+    pub skin: Rgb,
+}
+
+pub fn mini(seed: u64, shirt: Rgb) -> Mini {
+    let mut aside = MINI;
+    aside[..ASIDE.len()].copy_from_slice(&ASIDE);
+    let skin = 0xFF000000 | palette(seed).1[2];
+    Mini { front: dressed(&MINI, seed, shirt), aside: dressed(&aside, seed, shirt), skin }
+}
+
+fn dressed(rows: &[&str], seed: u64, shirt: Rgb) -> Sprite {
     let (hair_colour, skin, pants) = palette(seed);
-    Sprite::letters(&MINI, |b| match b {
+    Sprite::letters(rows, |b| match b {
         b'h' => hair_colour,
         b's' => 0xFF000000 | skin[2],
         b'e' | b'k' => INK,

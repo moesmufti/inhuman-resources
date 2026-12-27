@@ -33,6 +33,8 @@ pub struct Stir {
     /// Where in its two steps it is, from 0 to 1, and how large these are.
     pub step: f32,
     pub gait: f32,
+    /// What somebody at a bench does besides its work.
+    pub aside: Aside,
 }
 
 impl Stir {
@@ -122,8 +124,9 @@ impl Stir {
 
     /// For the key of a picture.
     pub fn bits(&self) -> u64 {
-        let Self { breath, lean, tilt, nod, hands: [a, b], sip, late, still, step, gait } = *self;
-        [breath, lean, tilt, nod, a, b, sip, late, still, step, gait]
+        let Self { breath, lean, tilt, nod, hands: [a, b], sip, late, still, step, gait, aside } = *self;
+        let Aside { turn, talk, thinks, drinks } = aside;
+        [breath, lean, tilt, nod, a, b, sip, late, still, step, gait, turn, talk, thinks, drinks]
             .iter()
             .fold(0, |all: u64, v| (all.rotate_left(9) ^ (v + 0.0).to_bits() as u64).wrapping_mul(0x9E3779B97F4A7C15))
     }
@@ -213,6 +216,77 @@ pub fn knee(hip: (f32, f32), foot: (f32, f32), half: f32) -> (f32, f32) {
     let far = dx.hypot(dy).max(0.01);
     let out = (half * half - far * far / 4.0).max(0.0).sqrt();
     (hip.0 + dx / 2.0 + dy / far * out, hip.1 + dy / 2.0 - dx / far * out)
+}
+
+// ── The benches of a large team ─────────────────────────────────
+
+/// In each row two neighbours can have a chat, one time in so many seconds.
+const ROUND: f64 = 22.0;
+/// How long that chat is, and how long one of them has the word.
+const CHAT: f32 = 12.0;
+const WORD: f32 = 4.0;
+
+/// What an intern at a bench does now. It means nothing: it is only life.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Bench {
+    Works,
+    /// The head rests on a hand.
+    Thinks,
+    Drinks,
+    /// It looks at who sits on this side: -1 left, 1 right. Who talks has a hand up: low or high.
+    Chats(f32, Option<bool>),
+}
+
+impl Bench {
+    /// Somebody that nobody talks to. `thinks`: that is its work.
+    pub fn alone(t: f64, seed: u64, thinks: bool) -> Self {
+        let (n, _) = turns(t, 11.0, seed ^ 0x17);
+        if dice(seed ^ 0x17, n) < if thinks { 0.4 } else { -0.85 } { Self::Thinks } else { Self::Works }
+    }
+
+    /// The chat in a row of so many people: the place of the left one, and what the two do.
+    pub fn chat(t: f64, seed: u64, people: usize) -> Option<(usize, [Self; 2])> {
+        let (n, f) = turns(t, ROUND, seed);
+        // When it is the last one, nobody talks.
+        let left = ((dice(seed, n) + 1.0) / 2.0 * people as f32) as usize;
+        let s = f * ROUND as f32;
+        if left + 1 >= people || s >= CHAT {
+            return None;
+        }
+        let word = s % WORD;
+        let hand = (0.6..3.2).contains(&word).then_some(word % 1.6 >= 0.8);
+        let first = ((s / WORD) as i64 + (dice(!seed, n) > 0.0) as i64) % 2 == 0;
+        Some((left, [Self::Chats(1.0, hand.filter(|_| first)), Self::Chats(-1.0, hand.filter(|_| !first))]))
+    }
+}
+
+/// How far a body is with that. With all zeros it only works.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Aside {
+    /// The head to who sits on the left (-1) or on the right (1).
+    pub turn: f32,
+    /// The hand of who talks, from 0 to 1.
+    pub talk: f32,
+    /// The hand at the head, and the mug at the mouth.
+    pub thinks: f32,
+    pub drinks: f32,
+}
+
+impl Aside {
+    /// One step of `dt` seconds to what it does now.
+    pub fn go(self, to: Bench, dt: f32) -> Self {
+        let near = |v: f32, to: f32, seconds: f32| {
+            let step = dt / seconds;
+            if (to - v).abs() <= step { to } else { v + step * (to - v).signum() }
+        };
+        let (turn, hand) = if let Bench::Chats(side, hand) = to { (side, hand) } else { (0.0, None) };
+        Self {
+            turn: near(self.turn, turn, 0.6),
+            talk: near(self.talk, hand.map_or(0.0, |high| if high { 1.0 } else { 0.6 }), 0.9),
+            thinks: near(self.thinks, (to == Bench::Thinks) as i32 as f32, 0.7),
+            drinks: near(self.drinks, (to == Bench::Drinks) as i32 as f32, 0.9),
+        }
+    }
 }
 
 // ── Ping-pong ───────────────────────────────────────────────────
@@ -312,6 +386,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_chat_has_two_people_and_goes_softly() {
+        let (mut chats, mut seen) = (0, [0; 4]);
+        for seed in (0..20).map(|n| crate::draw::hash(&n.to_string())) {
+            let mut two = [Aside::default(); 2];
+            for n in 0..3000 {
+                let chat = Bench::chat(n as f64 / 10.0, seed, 5);
+                if let Some((left, [Bench::Chats(a, one), Bench::Chats(b, other)])) = chat {
+                    assert!((a, b) == (1.0, -1.0) && (one.is_none() || other.is_none()), "one of them talks");
+                    seen[left] += 1;
+                    chats += 1;
+                }
+                let goals = chat.map_or([Bench::alone(n as f64 / 10.0, seed, true); 2], |c| c.1);
+                for (body, goal) in two.iter_mut().zip(goals) {
+                    let new = body.go(goal, 0.1);
+                    for (a, b) in [(body.turn, new.turn), (body.talk, new.talk), (body.thinks, new.thinks)] {
+                        assert!((a - b).abs() < 0.2, "{body:?} {new:?}");
+                    }
+                    *body = new;
+                }
+            }
+        }
+        assert!((0.3..0.6).contains(&(chats as f32 / 60000.0)) && seen.iter().all(|n| *n > 0), "{chats} {seen:?}");
+        assert!((0..300).all(|n| Bench::chat(n as f64, 7, 1).is_none()), "nobody talks alone");
     }
 
     #[test]

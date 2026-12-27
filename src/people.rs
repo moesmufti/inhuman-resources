@@ -4,7 +4,7 @@
 use std::f32::consts::TAU;
 
 use crate::draw::{Paint, Pen, Rgb, Shape, alpha, hi, lo, mix, tone};
-use crate::motion::{Stir, foot, knee};
+use crate::motion::{Aside, Stir, ease, foot, knee};
 
 const HAIR: [Rgb; 8] = [0xFF3B2A24, 0xFF59402F, 0xFF8A6242, 0xFFA5834F, 0xFF22252E, 0xFF7A4030, 0xFFA5A39E, 0xFF2C2A33];
 const SKIN: [Rgb; 5] = [0xFFDDAE90, 0xFFC68F6E, 0xFF9C6A4D, 0xFF6B4635, 0xFFE6BFA6];
@@ -971,34 +971,46 @@ impl Look {
         self.hand(p, 2.8, -18.4 - up);
     }
 
-    /// An intern at a bench: only head, shoulders and arms. Some look at who is next to them, or think.
+    /// An intern at a bench: only head, shoulders and arms.
     pub fn at_bench(&self, p: &mut Pen, seed: u64) {
+        let Aside { turn, talk, thinks, drinks } = self.stir.aside;
         let p = &mut p.shift(0.0, 17.0);
         let m = if seed & 1 == 0 { 1.0 } else { -1.0 };
         let p = &mut p.scale(m, 1.0);
-        let way = seed >> 1 & 3;
+        // The side where the other one of a chat sits, and how far it looks there.
+        let (to, turn) = (if turn * m < 0.0 { -1.0 } else { 1.0 }, ease(turn.abs()));
+        let p = &mut p.turn((0.0, -16.0), 0.05 * to * turn);
         let p = &mut self.upper(p);
-        for (side, up) in [(-1.0, self.stir.hands[0]), (1.0, self.stir.hands[1])] {
-            if side > 0.0 && way == 1 {
-                continue;
+        let (talk, thinks) = (ease(talk) * turn, ease(thinks));
+        // The mug stands behind the laptop: first the hand goes there.
+        let (takes, lifts) = (ease(drinks / 0.3), ease((drinks - 0.3) / 0.7));
+        let arm = |side: f32, up: f32| {
+            let mut at = [(5.9, -21.2 - up * 0.8), (4.0, -18.6 - up)];
+            if side > 0.0 {
+                at = between(at, [(6.6, -21.6), (2.9, -29.6)], thinks);
+                at = between(at, between([(6.4, -19.6), (4.4, -13.4)], [(7.2, -21.8), (2.8, -27.6)], lifts), takes);
             }
-            p.fill(
-                Shape::limb(&[
-                    (side * 4.3, -27.3, 3.3),
-                    (side * 5.9, -21.2 - up * 0.8, 2.8),
-                    (side * 4.0, -18.6 - up, 2.2),
-                ]),
-                self.sleeve(0.06),
-            );
+            if side == to { between(at, [(7.6, -21.8), (9.4, -28.0)], talk) } else { at }
+        };
+        // A hand that does something else than work is in front of the body.
+        let busy = |side: f32| side > 0.0 && thinks.max(takes) > 0.0 || side == to && talk > 0.0;
+        let sides = [(-1.0, self.stir.hands[0]), (1.0, self.stir.hands[1])];
+        for (side, up) in sides.into_iter().filter(|s| !busy(s.0)) {
+            let [elbow, hand] = arm(side, up);
+            let limb = [(side * 4.3, -27.3, 3.3), (side * elbow.0, elbow.1, 2.8), (side * hand.0, hand.1, 2.2)];
+            p.fill(Shape::limb(&limb), self.sleeve(0.06));
         }
         self.trunk(p, true);
-        match way {
-            0 => self.head(p, (0.6, -32.8), 2),
-            1 => {
-                self.head(&mut p.turn((0.0, -30.0), 0.10), (0.0, -32.9), 0);
-                self.reach(p, (4.3, -27.3), (6.6, -21.6), (2.9, -29.6), Arm::Head);
-            }
-            _ => self.head(&mut p.turn((0.0, -30.0), if way == 2 { 0.07 } else { 0.0 }), (0.0, -32.9), 0),
+        {
+            let p = &mut p.turn((0.0, -30.0), 0.10 * thinks);
+            // A head on its way is narrow: so you do not see that the side is another drawing.
+            let p = &mut p.scale(to * (0.82 + 0.18 * (2.0 * turn - 1.0).abs()), 1.0);
+            if turn > 0.5 { self.head(p, (0.6, -32.8), 2) } else { self.head(&mut p.scale(to, 1.0), (0.0, -32.9), 0) }
+        }
+        for (side, up) in sides.into_iter().filter(|s| busy(s.0)) {
+            let [elbow, hand] = arm(side, up);
+            let holds = if side > 0.0 && lifts > 0.0 { Arm::Mug } else { Arm::Keys };
+            self.reach(&mut p.scale(side, 1.0), (4.3, -27.3), elbow, hand, holds);
         }
     }
 }

@@ -12,7 +12,7 @@ use std::ops::Deref;
 
 use super::*;
 use crate::draw::INK;
-use draw::{Look, Sprite};
+use draw::{Look, Mini, Sprite};
 use props::Props;
 pub use room::WALL;
 
@@ -32,7 +32,7 @@ pub struct Art {
     hat: Option<Sprite>,
     /// Everybody, with the colour of the shirt.
     looks: HashMap<String, (Rgb, Look)>,
-    minis: HashMap<String, (Rgb, Sprite)>,
+    minis: HashMap<String, (Rgb, Mini)>,
     balloons: HashMap<Rgb, Sprite>,
 }
 
@@ -175,8 +175,8 @@ impl Painter<'_> {
             }
         }
         for w in &order {
-            for f in &w.floats {
-                self.paint_float(c, f);
+            for (f, bench) in w.floats.iter().zip(w.at_benches(self.time)) {
+                self.paint_float(c, f, bench);
             }
             self.paint_mood(c, w);
         }
@@ -461,10 +461,35 @@ impl Painter<'_> {
         }
     }
 
-    fn paint_float(&self, c: &mut Canvas, f: &Float) {
+    /// An intern at a bench, without what is in front of it.
+    fn paint_bench(&self, c: &mut Canvas, f: &Float, mini: &Mini, (x, y): (i32, i32), bench: Bench) {
+        // Who works looks up and down.
+        let down = if bench == Bench::Works { self.beat(9.0, hash(&f.intern.id)) } else { 0 };
+        let side = if let Bench::Chats(side, _) = bench { side as i32 } else { 0 };
+        let art = if side == 0 { &mini.front } else { &mini.aside };
+        c.part(art, (0, 0, 11, 10 - down), x - 5, y - 9 + down, side < 0);
+        match bench {
+            // A hand at the chin.
+            Bench::Thinks => c.rect(x + 1, y - 4, 2, 3, mix(mini.skin, INK, 0.25)),
+            Bench::Drinks => {
+                // Below the eyes, a bit to the side, with the hand that holds it.
+                c.rect(x, y - 4, 3, 3, mix(self.colour(&f.intern.account), WHITE, 0.25));
+                c.rect(x, y - 4, 3, 1, 0xFF4E2F1D);
+                c.rect(x + 3, y - 3, 1, 2, mix(mini.skin, INK, 0.25));
+            }
+            Bench::Chats(_, Some(high)) => {
+                let (hand, top) = (x + side * 5, y - if high { 5 } else { 3 });
+                c.rect(hand - 1, top - 1, 3, 4, INK);
+                c.rect(hand, top, 1, 2, mini.skin);
+            }
+            _ => {}
+        }
+    }
+
+    fn paint_float(&self, c: &mut Canvas, f: &Float, bench: Bench) {
         let (x, y, mini) = (f.x.round() as i32, f.y.round() as i32, &self.art.minis[&f.intern.id].1);
         if f.seated {
-            c.part(mini, (0, 0, 11, 10), x - 5, y - 9, false);
+            self.paint_bench(c, f, mini, (x, y), bench);
             if f.intern.needs_you {
                 c.pill(x + 3, y - 11, 6, 9, INK);
                 c.text("!", x + 5, y - 10, AMBER);
@@ -509,8 +534,8 @@ impl Painter<'_> {
         // The intern, with legs that swing.
         let seed = hash(&f.intern.id);
         let swing = if f.end.is_some() { self.beat(0.1, seed) } else { self.beat(4.0, seed) };
-        c.part(mini, (0, 0, 11, 10), x - 5, y - 9, false);
-        c.part(mini, (0, 10, 11, 4), x - 5 + swing, y + 1, false);
+        c.part(&mini.front, (0, 0, 11, 10), x - 5, y - 9, false);
+        c.part(&mini.front, (0, 10, 11, 4), x - 5 + swing, y + 1, false);
         if f.end.is_some() {
             return;
         }

@@ -107,6 +107,12 @@ T3 Code opens that thread: also the shortest way to who needs you.
 </tr>
 </table>
 
+A large team is alive, but softly. Now and then two neighbours turn to each other and talk: who has a
+hand up has the word. Others rest the head on a hand, or drink some coffee. It means nothing, so you can
+ignore it. Who needs you does not join.
+
+<img src="assets/readme/team.gif" width="590" alt="A large team at small desks beside its leader: two neighbours turn to each other and talk in turns, while the others work">
+
 People go home when you settle the thread in T3 Code, or after 4 hours. A thread that you snooze goes
 home too. It comes back when the time is over, or when T3 Code wakes it for something new.
 
@@ -196,16 +202,18 @@ The cat has a hat for most of them.
 Choose `Studio`, `Pixel Art` or `Space Station` in the menu `Style`. Press `s` (or ⌘S) for the next one.
 The same people do the same things in each of them. The office keeps your choice.
 
+**Studio** is the first one: the film at the top of this page.
+
 **Pixel** is the same office in pixel art, with the racing simulator in the place of the piano, and an arcade.
 All interns of a small team float there. Each other picture on this page means the same.
 
-<img src="assets/readme/pixel.png" width="800" alt="The same office in pixel art">
+<img src="assets/readme/pixel.gif" width="800" alt="The same office with the same people in pixel art: they work, a large team talks at its small desks, and one is done and walks to the lounge">
 
 **Station** is a space station in orbit, with one view of the Earth behind all decks. Put the mouse on
 somebody there too: it is the same card. The work and the screens are the same as in the studio.
 This is different:
 
-<img src="assets/readme/station.png" width="800" alt="The station by day: one person waves before a yellow airlock, small teams float outside on safety lines, and a large team works in a docked module">
+<img src="assets/readme/station.gif" width="800" alt="The station by day: one person waves before a yellow airlock, small teams float outside on safety lines, and a large team works in a docked module">
 
 | In the office | In the station |
 |---|---|
@@ -296,7 +304,7 @@ So you see from the sofa if somebody needs you.
 
 ## Change it
 
-The program is small: about 18,000 lines of Rust with its tests, and SQLite and macOS do the rest. `AGENTS.md` has
+The program is small: about 20,000 lines of Rust with its tests, and SQLite and macOS do the rest. `AGENTS.md` has
 the rules of the house, for people and for agents.
 
 | File | Content |
@@ -312,7 +320,7 @@ the rules of the house, for people and for agents.
 | `src/screen.rs` | What the monitors show |
 | `src/props.rs` | Things on the desks, and the cat |
 | `src/people.rs` | How people look, and how they sit and walk |
-| `src/motion.rs` | Small movement: a breath, a step, typing, a game of ping-pong |
+| `src/motion.rs` | Small movement: a breath, a step, typing, a chat at the benches, a game of ping-pong |
 | `src/draw.rs` | Shapes, light and the cards |
 | `src/font.rs` | The letters |
 | `src/pages.rs` | The picture in memory that macOS shows |
