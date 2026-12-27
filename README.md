@@ -265,7 +265,7 @@ So you see from the sofa if somebody needs you.
   titles, states, the names and colours of the accounts, and the tokens of each day.
 - For the bird of the clock it takes one time from the scheduled tasks: when the last one started.
 - For the whiteboard it reads the files in which T3 Code keeps its token count,
-  `usage-scan-cache-v21.json` and `usage-cursor-account-cache-v2.json` next to the state file: times
+  `usage-scan-cache-v23.json` and `usage-cursor-account-cache-v2.json` next to the state file: times
   and numbers, no text. It reads them again only when T3 Code counted again.
 - To know if there is a newer version, it reads where `origin/main` is in the git folder that you
   built it from. It does not fetch.
@@ -293,7 +293,7 @@ So you see from the sofa if somebody needs you.
 - It also shows the threads of your linked machines, as the T3 Code app shows them. The card says
   `on` and the name of the machine. The app must run for this. Such a person can be 10 seconds
   late, and the monitor does not show the kind of work.
-- The state file is internal to T3 Code (made for version 0.1.17), so an update of T3 Code can
+- The state file is internal to T3 Code (made for version 0.1.18), so an update of T3 Code can
   change it. The wall of the office then shows the error, and `src/feed.rs` holds the queries.
   The whiteboard has its own query and files in `src/tokens.rs`: it is gone when it cannot read them.
   The copy of the linked machines is internal too: `src/far.rs` reads it, and shows nobody and counts

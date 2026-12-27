@@ -264,12 +264,14 @@ impl<R: BufRead> Json<R> {
     fn answers(&mut self, sum: &mut Sum) -> Option<()> {
         self.object(|j| match &j.text[..] {
             b"r" | b"t" | b"records" => j.list(|j, _| {
-                let mut answer = Answer::default();
+                let (mut answer, mut copies) = (Answer::default(), false);
                 j.list(|j, column| {
                     let kind = j.peek()?;
                     j.skip()?;
                     let number = || std::str::from_utf8(&j.text).ok()?.parse::<f64>().ok();
                     match column {
+                        // A fork of a session: the transcript that has these answers, and their places in it.
+                        0 if kind == b'"' => copies = true,
                         0 => answer.at = number()? as i64,
                         3..7 => answer.tokens[column - 3] = number()? as u64,
                         // For Cursor this is the price, which can be empty.
@@ -279,7 +281,9 @@ impl<R: BufRead> Json<R> {
                     }
                     Some(())
                 })?;
-                sum.add(&answer);
+                if !copies {
+                    sum.add(&answer);
+                }
                 Some(())
             }),
             _ => j.skip(),
@@ -466,6 +470,21 @@ mod tests {
         counter.look(NOW);
         let tokens = counter.read(&turns(&[]), NOW, &[]);
         assert_eq!(tokens, Some(Tokens { day: 5_301_000, all: 5_321_110, since: NOW - 9 * DAY }));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_fork_names_the_answers_that_it_shares() {
+        let first = [answer(60, "\"a\"", [1, 2, 3, 4]), answer(50, "\"b\"", [100, 0, 0, 0])];
+        // The place of the answers in the other transcript, and then one of its own.
+        let fork = [r#"["one",0,2]"#.to_owned(), answer(40, "\"c\"", [1000, 0, 0, 0])];
+        let fork = file("two", &fork).replace(r#""t":[]"#, r#""session":0,"t":[]"#);
+        let scan = format!(r#"{{"files":{{{},{fork}}},"version":23}}"#, file("one", &first));
+        let home = home("fork", NOW, &[("usage-scan-cache-v23.json", &scan)]);
+        let mut counter = Counter::new(&home);
+        counter.look(NOW);
+        let tokens = counter.read(&turns(&[]), NOW, &[]);
+        assert_eq!(tokens, Some(Tokens { day: 1110, all: 1110, since: NOW - 60 }));
         std::fs::remove_dir_all(home).unwrap();
     }
 
