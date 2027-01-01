@@ -28,7 +28,7 @@ use objc2_quartz_core::{CALayer, CATransaction, kCAFilterLinear, kCAFilterNeares
 use crate::draw::{Canvas, Rgb, WHITE};
 use crate::feed::Snapshot;
 use crate::lock;
-use crate::office::{Office, SMALL_STEPS, STEPS_PER_SECOND, Style};
+use crate::office::{Office, STEPS_PER_SECOND, Style};
 use crate::pages::Pages;
 use crate::share::{Film, Shot};
 use crate::unix_now;
@@ -75,10 +75,8 @@ struct Button {
 /// For each button: its sign, and what it does.
 const BUTTONS: [(&str, &str); 2] = [("camera", "Copy a picture"), ("film", "Copy a film of 4 seconds")];
 const FILM: usize = 1;
-/// Seconds of a film, and from one picture to the next. A bit less than the time of `SMALL_STEPS`: a timer is
-/// not exact.
+/// Seconds of a film.
 const FILM_LASTS: f32 = 4.0;
-const FILM_STEP: f32 = 0.09;
 /// The side of a button, and its place from the corner, in points.
 const SIDE: f64 = 26.0;
 const EDGE: f64 = 7.0;
@@ -89,12 +87,14 @@ const SAYS: f32 = 1.6;
 struct Camera {
     button: usize,
     start: Instant,
-    /// The time of the next picture, in seconds.
-    next: f32,
+    /// It has no picture yet.
+    empty: bool,
     /// The size of the window in pixels, and its style: the film stops when these change.
     of: ((i32, i32), Style),
     /// Takes the pictures with their times, and at the end only a time. Gone after that.
     film: Option<mpsc::Sender<(Option<Shot>, f32)>>,
+    /// The memory of pictures that are ready.
+    spare: mpsc::Receiver<Vec<Rgb>>,
     work: JoinHandle<std::io::Result<Ready>>,
 }
 
@@ -107,12 +107,16 @@ enum Ready {
 impl Camera {
     fn new(button: usize, of: ((i32, i32), Style)) -> Self {
         let (film, shots) = mpsc::channel::<(Option<Shot>, f32)>();
+        let (back, spare) = mpsc::channel();
         let work = std::thread::spawn(move || {
             let (mut film, mut end) = (Film::default(), 0.0);
             for (shot, at) in shots {
                 match shot {
                     Some(shot) if button != FILM => return shot.png(of.0).map(Ready::Picture),
-                    Some(shot) => film.add(&shot, of.0, at),
+                    Some(shot) => {
+                        film.add(&shot, of.0, at);
+                        _ = back.send(shot.px);
+                    }
                     None => end = at,
                 }
             }
@@ -120,17 +124,17 @@ impl Camera {
             let file = std::env::temp_dir().join("Inhuman Resources.gif");
             std::fs::write(&file, film.gif(end)).map(|()| Ready::Film(file))
         });
-        Self { button, start: Instant::now(), next: 0.0, of, film: Some(film), work }
+        Self { button, start: Instant::now(), empty: true, of, film: Some(film), spare, work }
     }
 
-    /// The office shows a picture: take it when it is time for one.
-    fn look(&mut self, office: &Office, canvas: &Canvas, size: (i32, i32)) {
+    /// Take the picture that the office shows, when it is a new one.
+    fn look(&mut self, office: &Office, canvas: &Canvas, size: (i32, i32), new: bool) {
         let (at, plan) = (self.start.elapsed().as_secs_f32(), office.plan());
         let Some(film) = &self.film else { return };
         let same = self.of == (size, plan.style);
-        if same && (self.next..FILM_LASTS).contains(&at) {
-            _ = film.send((Some(Shot::of(canvas, plan)), at));
-            self.next = at + FILM_STEP;
+        if same && (new || self.empty) && at < FILM_LASTS {
+            _ = film.send((Some(Shot::of(canvas, plan, self.spare.try_recv().unwrap_or_default())), at));
+            self.empty = false;
         }
         if !same || self.button != FILM || at >= FILM_LASTS {
             _ = film.send((None, at));
@@ -471,8 +475,8 @@ impl OfficeView {
                 }
             }
         }
-        let most = if stage.camera.is_some() { SMALL_STEPS } else { u64::MAX };
-        let pace = visible.then(|| stage.office.pace().min(most));
+        // A film has all steps: then it is smooth.
+        let pace = visible.then(|| if stage.camera.is_some() { 1 } else { stage.office.pace() });
         if stage.timer.as_ref().map(|t| t.1) == pace {
             return;
         }
@@ -525,12 +529,13 @@ impl OfficeView {
                 NSCursor::arrowCursor().set();
             }
             *hand = link;
-            if office.paint(canvas, unix_now()) || stage.again || stage.placed != (size, scale) {
+            let new = office.paint(canvas, unix_now());
+            if new || stage.again || stage.placed != (size, scale) {
                 self.show(&mut stage, (size, scale));
             }
             let Stage { office, canvas, camera, .. } = &mut *stage;
             if let Some(camera) = camera {
-                camera.look(office, canvas, pixels);
+                camera.look(office, canvas, pixels, new);
             }
             if let Some(camera) = camera.take_if(|c| c.work.is_finished()) {
                 let ready = camera.work.join().is_ok_and(|made| made.is_ok_and(|what| copy(&what)));

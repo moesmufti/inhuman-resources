@@ -168,7 +168,7 @@ fn picture(file: &str, demo: bool, style: Style, (w, h): (i32, i32), mouse: Opti
         office.tick(now);
     }
     office.paint(&mut canvas, now);
-    let png = share::Shot::of(&canvas, office.plan()).png((w, h));
+    let png = share::Shot::of(&canvas, office.plan(), vec![]).png((w, h));
     if let Err(e) = png.and_then(|png| std::fs::write(file, png)) {
         eprintln!("Cannot write {file}: {e}");
         std::process::exit(1);

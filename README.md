@@ -243,7 +243,8 @@ plant in the lounge.
 Move the mouse into the window, and two small buttons come up in the corner at the bottom left:
 
 - **The camera** copies a picture of the office.
-- **The film** copies a GIF of the next 4 seconds. The button is red while it looks.
+- **The film** copies a GIF of the next 4 seconds, as sharp and as smooth as the office itself: some megabytes.
+  The button is red while it looks, and some seconds longer while it makes the file.
 
 A check mark says that it is on the clipboard: paste it where you want. The card under the mouse and the
 buttons are never in it, so it shows no titles of your threads. The whiteboard and the batteries are in it.
@@ -284,7 +285,8 @@ So you see from the sofa if somebody needs you.
 - The two buttons for a picture and a film write to the clipboard, and only when you click. Most programs take a
   GIF only as a file, so the last film is also in the temporary folder of macOS, as `Inhuman Resources.gif`.
 - It is light: about 30 MB of memory in the pixel style and 60 MB in the other two (more in a large
-  window, and for a moment when it reads a large token count or makes a film), and about 2% of one processor core while
+  window, for a moment when it reads a large token count, and some 100 MB more after a film),
+  and about 2% of one processor core while
   agents work. It paints only what changed: 30 times per second when somebody walks or plays, or a balloon comes
   or goes, at most 10 times per second when people only sit and work, and never when nobody can see the
   window.

@@ -45,7 +45,7 @@ const SOFA_H: i32 = 46;
 /// equally long.
 pub const STEPS_PER_SECOND: u64 = 30;
 /// The steps between two pictures of a small and slow movement, also while somebody else walks.
-pub const SMALL_STEPS: u64 = 3;
+const SMALL_STEPS: u64 = 3;
 /// The same in the pixel style, where a calm office changes two times per second.
 #[cfg(any(target_os = "macos", test))]
 const CALM: u64 = STEPS_PER_SECOND / 2;
