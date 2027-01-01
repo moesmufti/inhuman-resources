@@ -175,7 +175,8 @@ Put the mouse on a machine to see who is there: the others go dark, but who need
 <tr>
 <td width="290" align="center"><img src="assets/readme/machines-linked.png" width="256" alt="Four machines on a table with cables between them"></td>
 <td><b>Linked.</b> There is also a cable between two other machines when one of them sent a thread to the other in the
-last 30 days. A link that they never used is not visible from here.</td>
+last 30 days. T3 Code does not save such a link on this Mac, so a link that they never used is not visible from here:
+send one small task from one to the other, and the cable comes. It goes 30 days after the last one.</td>
 </tr>
 <tr>
 <td align="center"><img src="assets/readme/machines-silent.png" width="256" alt="The laptop on the right is closed, and its cables are still there"></td>

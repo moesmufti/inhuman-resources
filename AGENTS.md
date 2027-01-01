@@ -24,7 +24,9 @@
    (its tokens come from the overviews that the Usage page keeps there).
    The links of this Mac (`peer_environment_links`) and who sent a thread (`delegatedFrom`) are in `src/feed/peers.rs`.
    There `fenced = 1` is a good link, and 0 is an old one that T3 Code calls expired. `last_error` is no end: a machine
-   that sleeps gives one too. Never read `secret_name`, `urls_json` or the text of the error: it has the address.
+   that sleeps gives one too. The links between two other machines are in no file on this Mac (T3 Code 0.1.18 asks for
+   them with `peerLinks.names` and does not save the answer), so only a thread proves one.
+   Never read `secret_name`, `urls_json` or the text of the error: it has the address.
    When it changes the files with its token count, fix `src/tokens.rs`. Its total must be the sum of all
    days on the Usage page, just after you open that page. Accounts that are gone still count here.
 8. When the program is installed in `/Applications`, do this after a change, and after the push (or
