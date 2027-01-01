@@ -111,7 +111,7 @@ A large team is alive, but softly. Now and then two neighbours turn to each othe
 hand up has the word. Others rest the head on a hand, or drink some coffee. It means nothing, so you can
 ignore it. Who needs you does not join.
 
-<img src="assets/readme/team.gif" width="590" alt="A large team at small desks beside its leader: two neighbours turn to each other and talk in turns, while the others work">
+<img src="assets/readme/team.gif" width="496" alt="A large team at small desks beside its leader: two neighbours turn to each other and talk in turns, while the others work">
 
 People go home when you settle the thread in T3 Code, or after 4 hours. A thread that you snooze goes
 home too. It comes back when the time is over, or when T3 Code wakes it for something new.
@@ -160,6 +160,35 @@ once in a while.
 
 T3 Code keeps its count for 92 days, and "all time" starts there. To keep it longer, set
 `usageHistoryRetentionDays` in `~/.t3/userdata/settings.json` to more days, or to `"unlimited"`.
+
+## The machines
+
+<img src="assets/readme/machines.png" width="800" alt="The mouse is on the Mac mini on the table: its three people stay bright, and so does the one who needs you. The rest of the office is dark. The card says: Mac mini, linked with this Mac and Old MacBook, 3 at a desk.">
+
+When T3 Code on this Mac is linked with other machines, they stand together on a table in the lounge. This Mac has a
+small office on its screen. **A cable is a link.** The small figures are the people who are at a desk there now, in
+their shirt colours. A light goes along the cable now and then while somebody works at the other end.
+
+Put the mouse on a machine to see who is there: the others go dark, but who needs you stays bright.
+
+<table>
+<tr>
+<td width="290" align="center"><img src="assets/readme/machines-linked.png" width="256" alt="Four machines on a table with cables between them"></td>
+<td><b>Linked.</b> There is also a cable between two other machines when one of them sent a thread to the other in the
+last 30 days. A link that they never used is not visible from here.</td>
+</tr>
+<tr>
+<td align="center"><img src="assets/readme/machines-silent.png" width="256" alt="The laptop on the right is closed, and its cables are still there"></td>
+<td><b>No news.</b> The lid is closed or the light is off: nothing came from this machine for 30 minutes, and
+there was news from another one. It is off, it sleeps, or this Mac cannot reach it. T3 Code does not say which.</td>
+</tr>
+<tr>
+<td align="center"><img src="assets/readme/machines-ended.png" width="256" alt="The laptop is closed, and the plug of its cable to this Mac is on the floor"></td>
+<td><b>The link ended.</b> The plug is on the floor: link the machine again in T3 Code.</td>
+</tr>
+</table>
+
+There is room for this Mac and four others. A machine without news for 30 days goes away, and a Mac without links has no table.
 
 ## It knows what time it is
 
@@ -227,6 +256,7 @@ This is different:
 | Out of tokens: sleeps on a chair | Sleeps in a pod until the limit ends |
 | Batteries | Tanks of oxygen, with the same marks |
 | The whiteboard | A display with the same two figures |
+| The machines on a table, with cables | Satellites behind a round glass, with beams between them. Without news the beam is weak, and without a link the satellite drifts |
 | Bright windows in the city | Small towns on the night side of the Earth, one for each thread that you snoozed |
 | The bird of the clock | A small probe comes out of its hatch at the first post of the window |
 | The cat on its robot vacuum cleaner | The same cat, with a fishbowl on its head, on a drone. It sits next to who waits the longest |
@@ -274,6 +304,9 @@ So you see from the sofa if somebody needs you.
   list for its own start, in `~/Library/Application Support/t3code-v2/IndexedDB`. The office reads
   that copy as plain files. It does not connect to the machine, and it takes the same things:
   titles, states, the names and colours of the accounts, and the tokens of each day.
+- For the machines it takes from that copy their name, their kind and the last moment with news, and from a thread
+  which machine sent it. The links of this Mac itself are in the state file: the office takes the name, the dates and
+  if the last try failed. It does not read the key or the address of a link.
 - For the bird of the clock it takes one time from the scheduled tasks: when the last one started.
 - For the whiteboard it reads the files in which T3 Code keeps its token count,
   `usage-scan-cache-v23.json` and `usage-cursor-account-cache-v2.json` next to the state file: times
@@ -326,11 +359,13 @@ the rules of the house, for people and for agents.
 | `src/main.rs` | The options, and a picture without a window |
 | `src/feed.rs` | Reads T3 Code |
 | `src/far.rs` | Reads the linked machines, and their tokens |
+| `src/feed/peers.rs` | Which machines there are, their links, and if there is news |
 | `src/office.rs` | Seats, walks, people, balloons, the card under the mouse |
 | `src/room.rs` | Wall, windows, desks, lounge, light |
 | `src/battery.rs` | Charging docks, pace marks and usage cards |
 | `src/tokens.rs` | Reads the token count of T3 Code |
 | `src/board.rs` | The whiteboard and its card |
+| `src/shelf.rs` | The table with the machines, and their card |
 | `src/screen.rs` | What the monitors show |
 | `src/props.rs` | Things on the desks, and the cat |
 | `src/people.rs` | How people look, and how they sit and walk |

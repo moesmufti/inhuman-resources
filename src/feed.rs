@@ -8,6 +8,7 @@
 //! answers.
 
 mod door;
+pub mod peers;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rusqlite::{ErrorCode, Result};
 
 pub use door::Db;
+pub use peers::{Kind, Line, Machine};
 
 use crate::far::{self, Far};
 use crate::tokens::{Counter, Tokens};
@@ -152,6 +154,10 @@ pub struct Snapshot {
     pub tokens: Option<Tokens>,
     /// How many threads you snoozed. Their people are at home.
     pub asleep: usize,
+    /// This Mac and the machines that are linked with it, and the links between two of the others. None
+    /// when this Mac is alone.
+    pub machines: Vec<Machine>,
+    pub links: Vec<[String; 2]>,
     /// When the last routine of this Mac started, in Unix seconds; 0 when nobody knows.
     pub routine: i64,
     /// There is a newer version of this program.
@@ -227,6 +233,7 @@ pub struct Source {
     /// When the last routine started. T3 Code deletes a routine for one time when it is done.
     routine: i64,
     known: Known,
+    own: peers::Own,
     /// The connection of the last look. Its files are closed.
     db: Option<Db>,
     stamps: ([Stamp; 2], far::Stamp),
@@ -244,6 +251,7 @@ impl Source {
             counter: Counter::new(home),
             routine: 0,
             known: Known::default(),
+            own: peers::Own::default(),
             db: None,
             stamps: Default::default(),
             read_at: None,
@@ -281,6 +289,9 @@ impl Source {
         snapshot.people.extend(people);
         snapshot.accounts.extend(accounts);
         snapshot.newer = update::ready();
+        let Far { here, machines, runs, .. } = &self.far;
+        (snapshot.machines, snapshot.links) =
+            peers::together(here, machines, *runs, &self.own.peers, crate::unix_now());
         (self.stamps, self.read_at) = (stamps, Some(Instant::now()));
         Ok(Some(snapshot))
     }
@@ -307,6 +318,8 @@ impl Source {
         snapshot.asleep = asleep(db, &snapshot.people, &mut self.known).unwrap_or(0);
         self.routine = self.routine.max(routine(db).unwrap_or(0));
         snapshot.routine = self.routine;
+        // An error here only hides a machine.
+        let _ = self.own.look(db, now);
         snapshot.tokens = self.counter.read(db, crate::unix_now(), &self.far.spent);
         Ok(snapshot)
     }

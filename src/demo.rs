@@ -1,7 +1,7 @@
 //! A made-up working day, to see every situation without T3 Code.
 
 use crate::feed::Period::{Fable, Session, Weekly};
-use crate::feed::{Account, Act, Intern, Limit, Person, Snapshot, State};
+use crate::feed::{Account, Act, Intern, Kind, Limit, Line, Machine, Person, Snapshot, State};
 use crate::tokens::Tokens;
 
 const ACCOUNTS: [(&str, u32); 4] =
@@ -28,7 +28,11 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
         account: account.to_string(),
         state,
         since: unix - 240,
-        machine: String::new(),
+        machine: match id {
+            "gus" | "flo" | "ed" | "kim" => "mini".into(),
+            "di" | "lou" | "jo" => "server".into(),
+            _ => String::new(), // This Mac.
+        },
         interns: interns.into_iter().flatten().collect(),
     };
     use Act::*;
@@ -56,6 +60,9 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
     // One of them waits for you too long after 15 seconds, and a routine starts each minute.
     let mut cy = person("cy", "Stock report", 2, NeedsYou, vec![]);
     cy.since = unix - 585 - t as i64;
+    // One that nobody uses. After 20 seconds it is silent, and after 40 its link ends.
+    let old = [Line::Open, Line::Quiet(unix - 7500), Line::Cut][(t % 60.0 / 20.0) as usize % 3];
+    let machine = |id: &str, name: &str, kind, line| Machine { id: id.into(), name: name.into(), kind, line };
     Snapshot {
         people: vec![
             person("ann", "Login page: fix the redirect after a timeout", 0, Working(any), vec![]),
@@ -123,6 +130,13 @@ pub fn at(t: f32, unix: i64) -> Snapshot {
             all: 48_600_000_000,
             since: unix - 200 * 86400,
         }),
+        machines: vec![
+            machine("", "MacBook", Kind::Laptop, Line::Open),
+            machine("mini", "Mac mini", Kind::Small, Line::Open),
+            machine("old", "Old MacBook", Kind::Laptop, old),
+            machine("server", "Server", Kind::Tower, Line::Open),
+        ],
+        links: vec![["mini".into(), "old".into()]],
         asleep: 5,
         routine: unix - (t as i64 % 60 - 30),
         newer: t > 45.0,

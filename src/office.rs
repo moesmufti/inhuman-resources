@@ -17,6 +17,7 @@ use crate::props;
 use crate::room::{self, Sun};
 use crate::screen;
 use crate::season::{self, Season};
+use crate::shelf::{self, Net, Shelf};
 use crate::tokens::Tokens;
 
 pub const CORRIDOR: i32 = 30;
@@ -154,6 +155,8 @@ pub struct Plan {
     pub docks: Vec<Dock>,
     /// The left top of the whiteboard.
     pub board: Option<(i32, i32)>,
+    /// Where the linked machines stand.
+    pub shelf: Option<Shelf>,
     dock_slots: i32,
 }
 
@@ -195,6 +198,8 @@ struct Need {
     sofas: i32,
     sets: Vec<usize>,
     board: bool,
+    /// How many machines, and which one is this Mac.
+    machines: Option<(usize, usize)>,
     tables: Vec<(usize, Rgb)>,
 }
 
@@ -254,7 +259,19 @@ impl Plan {
                 right -= board::WIDTH + 5;
                 board = Some((right, row));
             }
-            let dock_slots = if docks.is_empty() && board.is_none() {
+            // And the machines are next to it.
+            let mut shelf = None;
+            if let Some((count, me)) = need.machines {
+                let mut new = Shelf { x: 0, y: 0, count, me, style };
+                if right - new.width() - 5 < CORRIDOR {
+                    row += 1;
+                    right = w - 3;
+                }
+                right -= new.width() + 5;
+                (new.x, new.y) = (right, row);
+                shelf = Some(new);
+            }
+            let dock_slots = if docks.is_empty() && board.is_none() && shelf.is_none() {
                 0
             } else {
                 row * lounge_cols + lounge_cols - (right - CORRIDOR) / sofa_w
@@ -313,6 +330,9 @@ impl Plan {
                 dock.y = stand(dock.y, Dock::high(style));
             }
             let board = board.map(|(x, row)| (x, stand(row, board::HEIGHT)));
+            if let Some(shelf) = &mut shelf {
+                shelf.y = stand(shelf.y, shelf::HEIGHT);
+            }
             let regular = cols * rows - reserved;
             Some(Self {
                 style,
@@ -333,6 +353,7 @@ impl Plan {
                 sofa_h,
                 docks,
                 board,
+                shelf,
                 dock_slots,
             })
         };
@@ -996,6 +1017,10 @@ pub struct Office {
     accounts: HashMap<String, Account>,
     limits: Vec<(Limit, Rgb)>,
     tokens: Option<Tokens>,
+    /// The linked machines, with who is at a desk there.
+    net: Net,
+    /// The machine under the mouse, or the last one, and how dark the rest is for it, from 0 to 1.
+    focus: (usize, f32),
     problem: Option<String>,
     steps: u64,
     /// Seconds since the start: the steps, in an f64 because an f32 stops to count after some weeks.
@@ -1037,6 +1062,8 @@ impl Office {
             accounts: HashMap::new(),
             limits: vec![],
             tokens: None,
+            net: Net::default(),
+            focus: (0, 0.0),
             problem: None,
             steps: 0,
             time: 0.0,
@@ -1139,6 +1166,16 @@ impl Office {
         for w in &mut self.workers {
             sync_floats(w, &self.accounts, self.opened, self.plan.style);
         }
+        let mut net = Net::new(&news.machines, &news.links);
+        for w in self.workers.iter().filter(|w| !w.leaves() && wants_desk(&w.person.state)) {
+            if let Some(place) = net.places.iter_mut().find(|p| p.id == w.person.machine) {
+                place.staff.push((hash(&w.person.id), w.shirt));
+                place.busy |= w.person.state != State::NeedsYou;
+            }
+        }
+        if net != self.net {
+            (self.net, self.stale) = (net, true);
+        }
         self.seat_all();
         if !self.opened {
             self.opened = true;
@@ -1150,6 +1187,7 @@ impl Office {
     fn seat_all(&mut self) {
         let need = self.need();
         let changed = self.plan.board.is_some() != need.board
+            || self.plan.shelf.as_ref().map(|s| (s.count, s.me)) != need.machines
             || self.plan.docks.iter().map(|t| t.count).ne(need.sets.iter().copied())
             || self.plan.tables.iter().map(|t| (t.benches, t.colour)).ne(need.tables.iter().copied());
         if changed || need.desks > self.plan.regular || need.sofas > self.plan.sofas() {
@@ -1370,7 +1408,8 @@ impl Office {
     /// Active interns always have a boss at a desk.
     fn need(&self) -> Need {
         let sets = self.limits.chunk_by(|a, b| a.0.account == b.0.account).map(|set| set.len()).collect();
-        let mut need = Need { sets, board: self.tokens.is_some(), ..Need::default() };
+        let machines = Some((self.net.places.len(), self.net.me)).filter(|m| m.0 > 0);
+        let mut need = Need { sets, board: self.tokens.is_some(), machines, ..Need::default() };
         for w in self.workers.iter().filter(|w| !w.leaves()) {
             if wants_desk(&w.person.state) {
                 let benches = w.benches();
@@ -1423,7 +1462,8 @@ impl Office {
                 || self.plan.style == Style::Studio && self.game(w).is_some_and(|(game, _)| game.on())
         };
         let strolls = !self.cat.path.is_empty() || (self.cat.away && self.cat.seat.is_none());
-        strolls || self.workers.iter().any(|w| w.spot.is_some() && busy(w))
+        let fades = self.focus.1 != self.machine().is_some() as i32 as f32;
+        strolls || fades || self.workers.iter().any(|w| w.spot.is_some() && busy(w))
     }
 
     /// The steps of one picture. Who sits and works moves a little: for that one half of the steps is enough.
@@ -1504,6 +1544,28 @@ impl Office {
         }
         self.workers.retain(|w| !(w.leaves() && w.path.is_empty()));
         self.move_cat(dt);
+        match self.machine() {
+            Some(n) => self.focus = (n, (self.focus.1 + dt / FADES).min(1.0)),
+            None => self.focus.1 = (self.focus.1 - dt / FADES).max(0.0),
+        }
+    }
+
+    /// The machine under the mouse. Somebody in front of it comes first.
+    fn machine(&self) -> Option<usize> {
+        let at = self.unit(self.mouse?);
+        let n = self.plan.shelf.as_ref()?.hit(at)?;
+        self.under(at).is_none().then_some(n)
+    }
+
+    /// With the mouse on a machine you see who is there. But who needs you is never in the dark.
+    fn in_sight(&self, w: &Worker) -> bool {
+        let here = |p: &shelf::Place| p.id == w.person.machine;
+        self.focus.1 == 0.0 || w.person.state == State::NeedsYou || self.net.places.get(self.focus.0).is_some_and(here)
+    }
+
+    /// How dark the rest of the office is then.
+    fn shade(&self) -> Rgb {
+        alpha(0xFF070B14, 0.62 * ease(self.focus.1))
     }
 
     // ── Paint ───────────────────────────────────────────────────
@@ -1541,7 +1603,7 @@ impl Office {
         }
         let size = (self.plan.w, self.plan.h, self.plan.fine);
         if new {
-            let (plan, limits, tokens) = (&self.plan, &self.limits, self.tokens.as_ref());
+            let (plan, limits, tokens) = (&self.plan, &self.limits, (self.tokens.as_ref(), &self.net));
             let used = [&self.used, &self.calls, &self.plays, &self.naps].map(Vec::as_slice);
             let (today, news) = ((sun, season, drinks), (self.newer, self.asleep));
             self.room.again(size, None, |c| match plan.style {
@@ -1566,6 +1628,9 @@ impl Office {
         room::alive(c, &self.plan, season, &self.plays, (local, self.slow()), cuckoo);
         for dock in &self.plan.docks {
             dock.marks(c, &self.limits, unix);
+        }
+        if let Some(s) = &self.plan.shelf {
+            shelf::alive(c, s, &self.net, self.slow());
         }
 
         let mut order: Vec<&Worker> = self.workers.iter().filter(|w| w.spot.is_some()).collect();
@@ -1592,22 +1657,44 @@ impl Office {
                 _ => {}
             }
         }
+        if self.focus.1 > 0.0 {
+            let (sight, dark): (Vec<_>, Vec<_>) = order.into_iter().partition(|w| self.in_sight(w));
+            self.paint_all(c, &dark, !self.cat.away);
+            self.darken(c, shelf::paint_one);
+            self.paint_all(c, &sight, self.cat.away);
+        } else {
+            self.paint_all(c, &order, true);
+        }
+        self.paint_notes(c, unix);
+    }
+
+    /// Everything is darker now, but not the machine under the mouse. `one` paints it again.
+    fn darken(&self, c: &mut Canvas, one: impl FnOnce(&mut Canvas, &Shelf, &Net, usize, f32)) {
+        let (w, h) = (self.plan.w as f32, self.plan.h as f32);
+        c.fill(&Shape::rect(0.0, 0.0, w, h), self.shade());
+        if let Some(s) = self.plan.shelf.as_ref().filter(|s| self.focus.0 < s.count) {
+            one(c, s, &self.net, self.focus.0, self.sun.light());
+        }
+    }
+
+    /// These people with their interns, from the back to the front, and the robot and the cat when `pets`.
+    fn paint_all(&self, c: &mut Canvas, order: &[&Worker], pets: bool) {
         // The lane of the robot is in front of the desks and behind the lounge. The cat can be further away.
         let (robot, cat) = (self.plan.lounge_y as f32, if self.cat.away { self.cat.y } else { f32::MAX });
         let behind = |y: f32| order.partition_point(|w| w.y < y);
         let (robot, cat) = (behind(robot), behind(cat));
         for (n, w) in order.iter().map(Some).chain([None]).enumerate() {
-            if n == robot {
+            if n == robot && pets {
                 self.paint_robot(c);
             }
-            if n == cat && self.cat.away {
+            if n == cat && pets && self.cat.away {
                 self.paint_cat(c);
             }
             if let Some(w) = w {
                 self.paint_person(c, w);
             }
         }
-        for w in &order {
+        for w in order {
             for (was, seen) in w.floats.iter().filter_map(Float::left).filter(|(was, _)| was.chair.is_none()) {
                 let place = (was.x as i32 - 24, was.y as i32 - 48, 48, 74);
                 let key = number(("left", &was.intern.id, self.steps, was.look.stir.bits()));
@@ -1625,7 +1712,7 @@ impl Office {
             }
             self.paint_mood(c, w);
         }
-        for (t, (x, y)) in self.workers.iter().filter_map(|w| w.party) {
+        for (t, (x, y)) in order.iter().filter_map(|w| w.party) {
             for n in 0..16 {
                 let h = hash(&format!("confetti {n}"));
                 let (side, up) = ((h % 90) as f32 - 45.0, 35.0 + (h >> 8 & 63) as f32);
@@ -1636,7 +1723,6 @@ impl Office {
                 }
             }
         }
-        self.paint_notes(c, unix);
     }
 
     /// The place in the room at a pixel of the screen.
@@ -2194,7 +2280,9 @@ impl Office {
             b => format!("%{b:02X}"),
         };
         let [machine, id] = [&person.machine, &person.id].map(|s| s.bytes().map(safe).collect::<String>());
-        (!machine.is_empty()).then(|| format!("t3code://threads/{machine}/{id}"))
+        // In the demo there is nothing to open.
+        let real = self.net.places.get(self.net.me).is_none_or(|p| !p.id.is_empty());
+        (real && !machine.is_empty()).then(|| format!("t3code://threads/{machine}/{id}"))
     }
 
     /// The only words: who is under the mouse, and what is wrong.
@@ -2259,6 +2347,11 @@ impl Office {
             && board::hit(at, (x, y))
         {
             return board::card(c, at, tokens);
+        }
+        if let Some(s) = &self.plan.shelf
+            && let Some(n) = s.hit((x, y))
+        {
+            return self.net.card(c, n, s.clear(n), unix);
         }
         let (px, py) = self.plan.parcel();
         if self.newer && within((x, y), (px, py), (6, 11, 1)) {
@@ -2330,6 +2423,9 @@ fn balloon(p: &mut Pen, colour: Rgb) {
 /// The size of the cat: a bit more than a real one, or nobody would see it.
 const CAT: f32 = 1.22;
 
+/// How long it takes until the rest is dark, when the mouse goes to a machine.
+const FADES: f32 = 0.35;
+
 /// How long the confetti flies.
 const PARTY: f32 = 1.6;
 const CONFETTI: [Rgb; 5] = [0xFFB5654F, 0xFFC9A36A, 0xFF6F9A84, 0xFF6C8FB0, 0xFFD9D5C8];
@@ -2381,7 +2477,7 @@ fn wants_desk(s: &State) -> bool {
     matches!(s, State::Working(_) | State::NeedsYou)
 }
 
-fn span(seconds: i64) -> String {
+pub fn span(seconds: i64) -> String {
     match seconds.max(0) {
         s @ 0..3600 => format!("{}m", s / 60),
         s @ 3600..172_800 => format!("{}h", s / 3600),
@@ -3140,6 +3236,88 @@ mod tests {
     }
 
     #[test]
+    fn the_linked_machines_have_their_own_place_and_a_card() {
+        each(|style| {
+            let mut o = office(style);
+            let mut snapshot = crate::demo::at(9.0, 0);
+            o.update(snapshot.clone());
+            for (width, height) in [(1600, 900), (320, 240), (640, 960), (200, 190), (3440, 1440)] {
+                o.resize(width, height);
+                let (plan, s) = (&o.plan, o.plan.shelf.clone().unwrap());
+                assert!(s.x >= CORRIDOR && s.y >= plan.lounge_y && s.y + shelf::HEIGHT <= plan.h);
+                assert!(s.x + s.width() < plan.w);
+                let board = plan.board.map(|(x, y)| (x, y, board::HEIGHT)).into_iter();
+                for (x, y, high) in board.chain(plan.docks.iter().map(|d| (d.x, d.y, d.height()))) {
+                    let row = s.y < y + high && y < s.y + shelf::HEIGHT;
+                    assert!(!row || s.x + s.width() < x, "{width}x{height}");
+                }
+                for seat in 0..plan.sofas() {
+                    let (x, y) = plan.lounge(seat);
+                    assert!(y < s.y || x + plan.sofa_w / 2 <= s.x, "{width}x{height}: seat {seat}");
+                }
+            }
+            o.resize(1600, 900);
+            let figures: Vec<_> = o.net.places.iter().map(|p| (&p.name[..], p.staff.len(), p.busy)).collect();
+            assert_eq!(
+                figures,
+                [("Server", 2, true), ("MacBook", 3, true), ("Mac mini", 3, true), ("Old MacBook", 0, false)]
+            );
+            let (plan, s) = (o.plan.clone(), o.plan.shelf.clone().unwrap());
+            let (x, y, w, h) = s.place(2);
+            o.mouse = mouse(&plan, x + w / 2, y + h / 2);
+            let (mut actual, mut expected) = (Canvas::new(plan.w, plan.h), Canvas::new(plan.w, plan.h));
+            o.paint_notes(&mut actual, 0);
+            o.net.card(&mut expected, 2, s.clear(2), 0);
+            assert!(actual.px == expected.px);
+            assert_eq!(o.link(), None, "nothing to open in the demo");
+            // Nobody new, and no new paint.
+            o.stale = false;
+            o.update(snapshot.clone());
+            assert!(!o.stale);
+            snapshot.machines.pop();
+            o.update(snapshot.clone());
+            assert_eq!(o.plan.shelf.as_ref().map(|s| (s.count, s.me)), Some((3, 0)), "the two are linked");
+            (snapshot.machines, snapshot.links) = (vec![], vec![]);
+            o.update(snapshot);
+            assert_eq!(o.plan.shelf, None, "this Mac is alone");
+        });
+    }
+
+    #[test]
+    fn the_mouse_on_a_machine_shows_who_is_there_and_never_hides_who_needs_you() {
+        each(|style| {
+            let mut o = office(style);
+            o.resize(1600, 900);
+            o.update(crate::demo::at(9.0, 0));
+            run(&mut o, 1.0);
+            let sight = |o: &Office| {
+                let mut all: Vec<_> = o.workers.iter().filter(|w| o.in_sight(w)).map(|w| w.person.id.clone()).collect();
+                all.sort();
+                all
+            };
+            assert_eq!(sight(&o).len(), 12, "all of them");
+            let (x, y, w, h) = o.plan.shelf.as_ref().unwrap().place(2);
+            o.mouse = mouse(&o.plan, x + w / 2, y + h / 2);
+            assert!(o.lively(), "it gets dark softly");
+            let (mut c, mut steps, mut last) = (Canvas::new(1, 1), vec![], 0.0);
+            for _ in 0..15 {
+                o.tick(0);
+                o.paint(&mut c, 0);
+                steps.push(o.focus.1 - last);
+                last = o.focus.1;
+            }
+            assert!(o.focus == (2, 1.0) && steps.iter().all(|s| *s < 0.11), "{steps:?}");
+            assert_eq!(sight(&o), ["cy", "ed", "flo", "gus", "kim"]);
+            let corner = c.pixel(o.plan.w - 2, o.plan.lounge_y - 20);
+            o.mouse = None;
+            run(&mut o, 1.0);
+            assert_eq!((o.focus.1, sight(&o).len()), (0.0, 12));
+            o.paint(&mut c, 0);
+            assert!(c.pixel(o.plan.w - 2, o.plan.lounge_y - 20) & 0xFF > corner & 0xFF, "light again");
+        });
+    }
+
+    #[test]
     fn the_cat_sits_with_who_waits_the_longest() {
         each(|style| {
             let mut o = office(style);
@@ -3390,7 +3568,12 @@ mod tests {
                         p.state = State::NeedsYou;
                     }
                     o.update(news);
-                    o.mouse = (second % 3 == 0).then_some((700, 300));
+                    let machine = o.plan.shelf.as_ref().unwrap().place(second as usize / 9 % 4);
+                    o.mouse = match second % 9 {
+                        // On a machine the rest of the office gets dark.
+                        1 | 2 | 4 => mouse(&o.plan, machine.0 + 4, machine.1 + 12),
+                        n => (n % 3 == 0).then_some((700, 300)),
+                    };
                 }
                 o.tick(now);
                 changed += o.paint(&mut parts, now) as i32;

@@ -38,7 +38,7 @@ film office studio 27 12 8 scale=800:450:flags=area
 film pixel pixel 27 12 8 scale=800:450:flags=neighbor
 film station station 27 12 8 scale=800:450:flags=area
 # A large team at its desks, from close by.
-film team studio 6 12 10 crop=590:270:1005:418
+film team studio 6 12 10 crop=496:232:1104:351
 
 # The day.
 shot day --date 2026-06-10 --clock 14:30
@@ -64,24 +64,32 @@ shot station-night --style station --date 2026-06-10 --clock 23:30
 half station-night
 
 # Who is who.
-shot card --date 2026-06-10 --clock 14:30 --mouse 1144x545
-part card card 740:345:845:355
-shot batteries --date 2026-06-10 --clock 14:30 --mouse 1312x825
-part batteries batteries 800:365:800:520
-shot board --date 2026-06-10 --clock 14:30 --mouse 1110x785
-part board board 480:365:860:525
-part needs-you day 260:290:120:145
-part interns day 470:370:500:30
-part crowd day 590:270:1005:418
-part done day 200:155:110:735
-part failed day 130:205:385:675
-part nap day 185:180:530:690
-part break day 200:200:735:682
-part cat day 130:100:165:600
+shot card --date 2026-06-10 --clock 14:30 --mouse 1224x465
+part card card 630:310:970:285
+shot batteries --date 2026-06-10 --clock 14:30 --mouse 1318x840
+part batteries batteries 800:365:800:535
+shot board --date 2026-06-10 --clock 14:30 --mouse 1180x810
+part board board 520:365:838:535
+part needs-you day 224:250:103:124
+part interns day 404:318:428:26
+part crowd day 496:232:1104:351
+part done day 172:118:94:630
+part failed day 112:172:342:579
+part nap day 160:155:467:591
+part break day 172:152:650:585
+part cat day 112:86:141:506
 # After a while: somebody waits too long, and a routine starts.
 shot later --date 2026-06-10 --clock 14:30 --after 40
-part waits later 260:240:110:120
-part cuckoo later 100:125:796:24
-part homes night 130:85:1470:132
+part waits later 224:240:94:113
+part cuckoo later 86:108:803:30
+part homes night 112:74:1085:100
+# The linked machines: the mouse on one of them, and then the old MacBook at work, silent, and with its link ended.
+shot machines --date 2026-06-10 --clock 14:30 --mouse 1008x828
+half machines
+shot silent --date 2026-06-10 --clock 14:30 --after 30
+shot ended --date 2026-06-10 --clock 14:30 --after 50
+part machines-linked day 256:130:842:760
+part machines-silent silent 256:130:842:760
+part machines-ended ended 256:130:842:760
 rm -r "$tmp"
 ls -l "$out"

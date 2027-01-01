@@ -11,6 +11,7 @@ use crate::feed::{Act, Limit};
 use crate::motion::{drift, ease, rem};
 use crate::office::{CORRIDOR, Half, Plan, Rest, Spot};
 use crate::season::Season;
+use crate::shelf::{self, Net};
 use crate::tokens::Tokens;
 use crate::{battery, board, props, screen};
 
@@ -125,7 +126,7 @@ pub fn paint(
     [used, calls, plays, helped]: [&[Spot]; 4],
     (newer, asleep): (bool, usize),
     limits: &[(Limit, Rgb)],
-    tokens: Option<&Tokens>,
+    (tokens, net): (Option<&Tokens>, &Net),
 ) {
     let (day, floor) = (sun.light(), p.floor() as f32);
     let dusk = 1.0 - day;
@@ -191,6 +192,10 @@ pub fn paint(
         .collect();
     for (x, y, _) in reading.iter().filter(|r| r.2) {
         lamps.push(lamp((x + 14.0, y - 8.0), (52.0, 34.0), WARM, 0.24 + 0.40 * dusk));
+    }
+    if let Some(s) = &p.shelf {
+        let wide = s.width() as f32;
+        lamps.push(lamp((s.x as f32 + wide / 2.0, s.y as f32 + 16.0), (wide * 0.7, 40.0), 0xFFD9CDBE, 0.46 * dusk));
     }
     if let Some((x, y)) = p.board {
         lamps.push(lamp((x as f32 + 50.0, y as f32 + 12.0), (110.0, 40.0), 0xFFD9CDBE, 0.50 * dusk));
@@ -288,6 +293,9 @@ pub fn paint(
     }
     if let (Some(at), Some(tokens)) = (p.board, tokens) {
         board::paint(c, at, &board::figures(tokens));
+    }
+    if let Some(s) = &p.shelf {
+        shelf::paint(c, s, net, day);
     }
 
     // The lamps, and their light in the air. Only the first row is below the ceiling.

@@ -79,7 +79,7 @@ fn pill_points(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<(f32, f32)> {
     corners.into_iter().enumerate().flat_map(turn).collect()
 }
 
-fn pill(x: f32, y: f32, w: f32, h: f32, r: f32) -> Shape {
+pub fn pill(x: f32, y: f32, w: f32, h: f32, r: f32) -> Shape {
     Shape::poly(&pill_points(x, y, w, h, r))
 }
 

@@ -21,6 +21,7 @@ use std::time::SystemTime;
 
 use rusqlite::{Connection, Result};
 
+use crate::feed::peers;
 use crate::feed::{self, Account, Act, Facts, Intern, LINGER, Limit, Period, Person, TITLE};
 use crate::tokens::Spent;
 
@@ -59,6 +60,10 @@ pub struct Far {
     overviews: HashMap<(Vec<u8>, u64), Overview>,
     /// The tokens of the linked machines.
     pub spent: Vec<Spent>,
+    /// What it knows about each machine, also about this Mac.
+    pub machines: Vec<peers::Seen>,
+    /// The T3 Code app runs: what it knows is new.
+    pub runs: bool,
     seen: Seen,
 }
 
@@ -107,7 +112,23 @@ impl Far {
     fn at(app: PathBuf, here: &str) -> Self {
         let (stamp, names, tables, logs, texts, complete, documents) = Default::default();
         let (here, overviews, spent, seen) = (here.into(), HashMap::new(), vec![], Seen::default());
-        Self { app, here, stamp, names, tables, logs, texts, complete, documents, overviews, spent, seen }
+        let (machines, runs) = (vec![], false);
+        Self {
+            app,
+            here,
+            stamp,
+            names,
+            tables,
+            logs,
+            texts,
+            complete,
+            documents,
+            overviews,
+            spent,
+            machines,
+            runs,
+            seen,
+        }
     }
 
     fn store(&self) -> PathBuf {
@@ -141,7 +162,8 @@ impl Far {
     /// somebody spent stay spent. `stamp` is the one of this moment.
     pub fn read(&mut self, stamp: &Stamp) -> Seen {
         let seen = self.look(stamp);
-        if runs(&self.app) { seen } else { Seen::default() }
+        self.runs = runs(&self.app);
+        if self.runs { seen } else { Seen::default() }
     }
 
     fn look(&mut self, stamp: &Stamp) -> Seen {
@@ -169,6 +191,7 @@ impl Far {
             self.complete &= all.is_some();
             self.documents = all.unwrap_or_default();
             self.seen = together(self.documents.iter().map(|d| (&d.0.0[..], &*d.1)), &self.here);
+            self.machines = machines(self.documents.iter().map(|d| (&d.0.0[..], &*d.1)));
         }
         self.seen.clone()
     }
@@ -612,6 +635,9 @@ struct Row {
     /// The threads of the interns that it does name.
     named: Vec<String>,
     changed: String,
+    /// When it changed, and the machine that sent it or that it went to.
+    news: i64,
+    peer: Option<String>,
 }
 
 fn live(status: &str) -> bool {
@@ -682,6 +708,26 @@ struct Page {
     used: Vec<String>,
     people: Vec<Person>,
     asleep: usize,
+    /// The machine itself, without its id.
+    about: peers::Seen,
+}
+
+/// The machines. Each has a document with its settings and one with its threads.
+fn machines<'a>(pages: impl Iterator<Item = (&'a str, &'a Page)>) -> Vec<peers::Seen> {
+    let mut all: Vec<peers::Seen> = vec![];
+    for (id, page) in pages {
+        let about = &page.about;
+        if all.last().is_none_or(|m| m.id != id) {
+            all.push(peers::Seen { id: id.into(), ..Default::default() });
+        }
+        let Some(machine) = all.last_mut() else { continue };
+        machine.news = machine.news.max(about.news);
+        machine.peers.extend(about.peers.iter().cloned());
+        if !about.name.is_empty() {
+            (machine.name, machine.kind) = (about.name.clone(), about.kind.clone());
+        }
+    }
+    all
 }
 
 /// All documents as one.
@@ -753,7 +799,12 @@ fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Resul
                 -- In how many seconds time alone changes one of these.
                 unixepoch(json_extract(t.value, '$.latestRunCompletedAt')) - unixepoch('now', '{LINGER}'),
                 unixepoch(json_extract(t.value, '$.limitRecovery.resetAt')) - unixepoch(),
-                unixepoch(json_extract(t.value, '$.snoozedUntil')) - unixepoch()
+                unixepoch(json_extract(t.value, '$.snoozedUntil')) - unixepoch(),
+                coalesce(unixepoch(json_extract(t.value, '$.updatedAt')), 0),
+                -- A link lives for 30 days.
+                CASE WHEN unixepoch(json_extract(t.value, '$.createdAt')) > unixepoch('now', '-30 days')
+                  THEN coalesce(json_extract(t.value, '$.delegatedFrom.environmentId'),
+                    json_extract(t.value, '$.handoff.environmentId')) END
          FROM t WHERE json_extract(t.value, '$.archivedAt') IS NULL AND json_extract(t.value, '$.deletedAt') IS NULL
          ORDER BY json_extract(t.value, '$.createdAt'), 1"
     ))?;
@@ -765,6 +816,14 @@ fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Resul
          FROM p",
     )?;
     let mut usage = db.prepare(LIMITS)?;
+    // What the machine is, and when its providers were checked for the last time.
+    let mut about = db.prepare(
+        "SELECT coalesce(json_extract(?1, '$.config.environment.label'), ''),
+                coalesce(json_extract(?1, '$.config.environment.platform.machine'), ''),
+                coalesce((SELECT max(max(coalesce(unixepoch(json_extract(value, '$.checkedAt')), 0),
+                                         coalesce(unixepoch(json_extract(value, '$.usageLimits.checkedAt')), 0)))
+                          FROM json_each(?1, '$.config.providers') WHERE type = 'object'), 0)",
+    )?;
     // The first of these moments counts, and one hour at most: the Mac can go to another time zone.
     let now = crate::unix_now();
     let sooner = |until: &Cell<i64>, r: &rusqlite::Row, column| -> Result<bool> {
@@ -780,6 +839,9 @@ fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Resul
             pages.push(page);
             continue;
         }
+        page.about = about.query_row([text], |r| {
+            Ok(peers::Seen { name: r.get(0)?, kind: r.get(1)?, news: r.get(2)?, ..Default::default() })
+        })?;
         // The id of the machine goes in front: two machines can have an account with the same id.
         let account = |id: String| if machine == here { id } else { format!("{machine}/{id}") };
         let readings = usage.query_map([text], |r| {
@@ -850,11 +912,17 @@ fn pages<'a>(documents: impl Iterator<Item = &'a Document>, here: &str) -> Resul
                 changed: r.get(15)?,
                 begun: r.get(16)?,
                 snoozed: r.get(17)?,
+                news: r.get(21)?,
+                peer: r.get(22)?,
             })
         })?;
         let rows = rows.collect::<Result<Vec<_>>>()?;
         page.until = until.get();
         for row in &rows {
+            page.about.news = page.about.news.max(row.news);
+            page.about
+                .peers
+                .extend(row.peer.iter().filter(|p| !page.about.peers.contains(p)).cloned().collect::<Vec<_>>());
             if !page.used.contains(&row.account) {
                 page.used.push(row.account.clone());
             }
@@ -1292,6 +1360,40 @@ mod tests {
         let (_, _, limits, _) = people(&documents, HERE).unwrap();
         let docks: Vec<_> = limits.iter().map(|l| (l.account.as_str(), l.used)).collect();
         assert_eq!(docks, [("mine", 30.0), ("team", 40.0), ("other", 60.0), ("unknown", 70.0), ("b/unknown", 50.0)]);
+    }
+
+    #[test]
+    fn the_documents_say_what_each_machine_is_and_when_it_had_news() {
+        let db = Connection::open_in_memory().unwrap();
+        let time = |from_now: &str| -> (String, i64) {
+            let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1), unixepoch('now', ?1)";
+            db.query_row(sql, [from_now], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+        let ((old, _), (late, news), (last, newest)) = (time("-9 hours"), time("-3 minutes"), time("-1 minutes"));
+        let config = format!(
+            r#"{{"config":{{"environment":{{"label":"Mini","platform":{{"machine":"mac-mini"}}}},"providers":[
+               {{"instanceId":"a","checkedAt":"{old}","usageLimits":{{"checkedAt":"{late}"}}}},{{"instanceId":"b"}}]}}}}"#
+        );
+        let (this_year, last_year) = (time("-2 days").0, time("-31 days").0);
+        let list = format!(
+            r#"{{"snapshot":{{"threads":[
+               {{"id":"t","title":"T","createdAt":"{this_year}","updatedAt":"{last}","delegatedFrom":{{"environmentId":"x"}}}},
+               {{"id":"u","title":"T","createdAt":"{this_year}","updatedAt":"{old}","handoff":{{"environmentId":"y"}}}},
+               {{"id":"v","title":"T","createdAt":"{this_year}","delegatedFrom":{{"environmentId":"x"}}}},
+               {{"id":"w","title":"T","createdAt":"{last_year}","delegatedFrom":{{"environmentId":"z"}}}}]}}}}"#
+        );
+        let documents: [Document; 3] =
+            [("m".into(), config[..].into()), ("m".into(), list.into()), (HERE.into(), config.into())];
+        let pages = pages(documents.iter(), HERE).unwrap();
+        let found = machines(documents.iter().map(|d| &d.0[..]).zip(&pages));
+        let machine = |id: &str, news, peers: &[&str]| peers::Seen {
+            id: id.into(),
+            name: "Mini".into(),
+            kind: "mac-mini".into(),
+            news,
+            peers: peers.iter().map(|p| p.to_string()).collect(),
+        };
+        assert_eq!(found, [machine("m", newest, &["x", "y"]), machine(HERE, news, &[])]);
     }
 
     #[test]

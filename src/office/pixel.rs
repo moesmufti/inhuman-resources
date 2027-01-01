@@ -7,6 +7,7 @@ mod draw;
 mod props;
 mod room;
 mod screen;
+mod shelf;
 
 use std::ops::Deref;
 
@@ -60,7 +61,7 @@ impl Art {
         let plan = &o.plan;
         if new_room {
             let parcel = o.newer.then_some(&self.props.parcel);
-            let (today, tokens) = ((o.sun, o.season, o.drinks), o.tokens.as_ref());
+            let (today, tokens) = ((o.sun, o.season, o.drinks), (o.tokens.as_ref(), &o.net));
             self.room = room::paint(plan, &self.things, today, &o.used, parcel, &o.limits, tokens);
             room::homes(&mut self.room, plan, o.sun, o.asleep);
             self.hat = props::hat(o.season);
@@ -139,12 +140,16 @@ impl Painter<'_> {
         for dock in &self.plan.docks {
             battery::marks(dock, c, &self.limits, unix);
         }
+        if let Some(s) = &self.plan.shelf {
+            shelf::alive(c, s, &self.net, self.time);
+        }
 
         let mut order: Vec<&Worker> = self.workers.iter().filter(|w| w.spot.is_some()).collect();
         order.sort_by(|a, b| a.y.total_cmp(&b.y));
-        for w in order.iter().filter(|w| w.person.state == State::NeedsYou && w.works()) {
+        let glow = |c: &mut Canvas, w: &Worker| {
             c.glow(w.x as i32, w.y as i32 - 12, 44, 29, AMBER & 0xFFFFFF | 0x58 << 24);
-        }
+        };
+        order.iter().filter(|w| w.person.state == State::NeedsYou && w.works()).for_each(|w| glow(c, w));
         if order.iter().any(|w| w.x < CORRIDOR as f32 && w.y < self.plan.at(Spot::Door).1 + 14.0) {
             room::door(c, &self.plan, true);
         }
@@ -159,28 +164,51 @@ impl Painter<'_> {
                 }
             }
         }
+        if self.focus.1 > 0.0 {
+            let (sight, dark): (Vec<_>, Vec<_>) = order.iter().partition(|w| self.in_sight(w));
+            self.paint_team(c, &dark, !self.cat.away);
+            c.rect(0, 0, self.plan.w, self.plan.h, self.shade());
+            if let Some(s) = self.plan.shelf.as_ref().filter(|s| self.focus.0 < s.count) {
+                shelf::paint_one(c, s, &self.net, self.focus.0, self.sun.light());
+            }
+            // Its light is not in the dark.
+            sight.iter().filter(|w| w.person.state == State::NeedsYou && w.works()).for_each(|w| glow(c, w));
+            self.paint_team(c, &sight, self.cat.away);
+        } else {
+            self.paint_team(c, &order, true);
+        }
+        // All is soft, except who needs you.
+        c.soften(&self.art.room, &self.art.soft_room);
+        for w in order.iter().filter(|w| w.person.state == State::NeedsYou) {
+            self.paint_mood(c, w);
+        }
+        self.paint_notes(c, unix);
+    }
+
+    /// These people with their interns, from the back to the front, and the robot and the cat when `pets`.
+    fn paint_team(&self, c: &mut Canvas, order: &[&Worker], pets: bool) {
         // The lane of the robot is in front of the desks and behind the lounge. The cat can be further away.
         let (robot, cat) = (self.plan.lounge_y as f32, if self.cat.away { self.cat.y } else { f32::MAX });
         let behind = |y: f32| order.partition_point(|w| w.y < y);
         let (robot, cat) = (behind(robot), behind(cat));
         for (n, w) in order.iter().map(Some).chain([None]).enumerate() {
-            if n == robot {
+            if n == robot && pets {
                 self.paint_robot(c);
             }
-            if n == cat && self.cat.away {
+            if n == cat && pets && self.cat.away {
                 self.paint_cat(c);
             }
             if let Some(w) = w {
                 self.paint_person(c, w);
             }
         }
-        for w in &order {
+        for w in order {
             for (f, bench) in w.floats.iter().zip(w.at_benches(self.time)) {
                 self.paint_float(c, f, bench);
             }
             self.paint_mood(c, w);
         }
-        for (t, (x, y)) in self.workers.iter().filter_map(|w| w.party) {
+        for (t, (x, y)) in order.iter().filter_map(|w| w.party) {
             for n in 0..16 {
                 let h = hash(&format!("confetti {n}"));
                 let (side, up) = ((h % 90) as f32 - 45.0, 35.0 + (h >> 8 & 63) as f32);
@@ -191,12 +219,6 @@ impl Painter<'_> {
                 }
             }
         }
-        // All is soft, except who needs you.
-        c.soften(&self.art.room, &self.art.soft_room);
-        for w in order.iter().filter(|w| w.person.state == State::NeedsYou) {
-            self.paint_mood(c, w);
-        }
-        self.paint_notes(c, unix);
     }
 
     /// A robot that cleans the floor, and mostly the cat on it.

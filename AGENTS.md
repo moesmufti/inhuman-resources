@@ -22,6 +22,9 @@
    `src/tokens.rs` (an error there only hides the whiteboard, or it stops to count new turns), and
    the version in `README.md`. When it changes the copy of the linked machines, fix `src/far.rs`
    (its tokens come from the overviews that the Usage page keeps there).
+   The links of this Mac (`peer_environment_links`) and who sent a thread (`delegatedFrom`) are in `src/feed/peers.rs`.
+   There `fenced = 1` is a good link, and 0 is an old one that T3 Code calls expired. `last_error` is no end: a machine
+   that sleeps gives one too. Never read `secret_name`, `urls_json` or the text of the error: it has the address.
    When it changes the files with its token count, fix `src/tokens.rs`. Its total must be the sum of all
    days on the Usage page, just after you open that page. Accounts that are gone still count here.
 8. When the program is installed in `/Applications`, do this after a change, and after the push (or
@@ -56,6 +59,10 @@
     the snoozed threads, and the bird of the clock is a routine that starts. In the station these are the
     towns on the night side of the Earth, and the probe. Keep these meanings: do not use the cat, a bright
     window, a town, the bird or the probe for something else.
+    On the table with the machines a cable is a link, a closed lid is no news, a plug on the floor is a link that ended,
+    and a figure is somebody at a desk there. In the station these are a beam, a weak beam, a satellite that drifts, and
+    an astronaut. `src/shelf.rs` decides this one time, for all styles. With the mouse on a machine the others go dark,
+    but never who needs you.
     A chat, a hand at the head or a mug at the benches (`Bench` in `src/motion.rs`) means nothing: there is
     at most one chat in a row, most of the team just works, and who needs you does not join.
 14. There are three styles: `studio` (the first one), `pixel` and `station`. Who is where, and what that

@@ -19,6 +19,7 @@ mod room;
 mod screen;
 mod season;
 mod share;
+mod shelf;
 mod tokens;
 mod update;
 #[cfg(target_os = "macos")]

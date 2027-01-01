@@ -3,6 +3,7 @@
 //! that only the station has are here too: outside the glass, at an airlock and in the tunnel.
 
 mod earth;
+mod orbit;
 mod things;
 
 use std::f32::consts::TAU;
@@ -329,7 +330,7 @@ pub fn room(
     [used, calls, plays, naps]: [&[Spot]; 4],
     (newer, asleep): (bool, usize),
     limits: &[(Limit, Rgb)],
-    tokens: Option<&Tokens>,
+    (tokens, net): (Option<&Tokens>, &Net),
 ) {
     let (day, w, h) = (sun.light(), p.w as f32, p.h as f32);
     let (dusk, s) = (1.0 - day, Skin(day));
@@ -349,7 +350,7 @@ pub fn room(
     }
     towns(c, p, &earth, (asleep, calls), dusk);
     c.lit = true;
-    let ends = (p.board, p.docks.first().map(|d| d.x));
+    let ends = (p.shelf.as_ref().map(|s| s.x), p.board, p.docks.first().map(|d| d.x));
     c.same(format_args!("hull {:?} {ends:?} {day}", (p.w, p.h, p.row_h, p.top, p.cell_w, p.lounge_y, p.sofa_h)), |c| {
         for y in rows(p) {
             things::low_wall(c, s, w, y);
@@ -422,6 +423,9 @@ pub fn room(
     c.lit = false;
     if let (Some(at), Some(tokens)) = (p.board, tokens) {
         things::display(c, at, &board::figures(tokens));
+    }
+    if let Some(shelf) = p.shelf.as_ref().filter(|_| !net.places.is_empty()) {
+        orbit::paint(c, s, shelf);
     }
     things::tanks(c, s, &p.docks, limits);
     c.grain();
@@ -663,7 +667,8 @@ fn daylight(c: &mut Canvas, p: &Plan, day: f32) {
 
 /// The low window of the lounge, up to the display and the tanks. Only when it is not a peephole.
 fn slot(p: &Plan) -> Option<(f32, f32)> {
-    let right = p.board.map(|b| b.0 as f32).or(p.docks.first().map(|d| d.x as f32)).unwrap_or(p.w as f32);
+    let shelf = p.shelf.as_ref().map(|s| s.x as f32);
+    let right = shelf.or(p.board.map(|b| b.0 as f32)).or(p.docks.first().map(|d| d.x as f32)).unwrap_or(p.w as f32);
     Some((SHAFT + 10.0, right - 11.0)).filter(|(from, to)| to - from > 60.0)
 }
 
@@ -735,9 +740,15 @@ impl Office {
         for dock in &p.docks {
             dock.marks(c, &self.limits, unix);
         }
+        if let Some(shelf) = &p.shelf {
+            orbit::alive(c, shelf, &self.net, self.slow(), day);
+        }
         let mut order: Vec<&Worker> = self.workers.iter().filter(|w| w.spot.is_some()).collect();
         order.sort_by(|a, b| a.y.total_cmp(&b.y));
-        self.paint_outside(c, &order);
+        let dark = self.focus.1 > 0.0;
+        // Who is outside is behind all of them. With the mouse on a machine some of them come later.
+        let behind: Vec<&Worker> = order.iter().copied().filter(|w| !dark || !self.in_sight(w)).collect();
+        self.paint_outside(c, &behind);
         let cat = self.cat.away.then_some((self.cat.x, self.cat.y));
         let door = |(x, y): (f32, f32)| (x - TUNNEL).abs() < 14.0 && (-8.0..40.0).contains(&(y - p.at(Spot::Door).1));
         if order.iter().map(|w| (w.x, w.y)).chain(cat).any(door) {
@@ -762,28 +773,55 @@ impl Office {
                 _ => {}
             }
         }
+        if dark {
+            let (sight, dark): (Vec<_>, Vec<_>) = order.into_iter().partition(|w| self.in_sight(w));
+            self.paint_team_of(c, &dark, !self.cat.away);
+            self.darken(c, |c, shelf, net, n, day| orbit::paint_one(c, shelf, net, n, self.slow(), day));
+            // The airlock of who needs you is not in the dark.
+            for i in self.calls.iter().filter_map(|s| if let Spot::Desk(i) = s { Some(*i) } else { None }) {
+                if i < p.regular {
+                    let (x, y) = airlock(p, i);
+                    c.in_light(|c| {
+                        things::airlock(c, s, x, y);
+                        if p.faces(i) < 2 {
+                            things::question(c, s, x + 40.0, p.desk(i).1 as f32);
+                        }
+                    });
+                }
+            }
+            self.paint_outside(c, &sight);
+            self.paint_team_of(c, &sight, self.cat.away);
+        } else {
+            self.paint_team_of(c, &order, true);
+        }
+        self.paint_notes(c, unix);
+    }
+
+    /// These people from the back to the front, and the drone and the cat when `pets`.
+    fn paint_team_of(&self, c: &mut Canvas, order: &[&Worker], pets: bool) {
+        let (p, s) = (&self.plan, Skin(self.sun.light()));
         // The lane of the cat is in front of the desks and behind the lounge. It can be further away.
         let (lane, cat) = (p.lounge_y as f32, if self.cat.away { self.cat.y } else { f32::MAX });
         let behind = |y: f32| order.partition_point(|w| w.y < y);
         let (lane, cat) = (behind(lane), behind(cat));
         for (n, w) in order.iter().map(Some).chain([None]).enumerate() {
-            if n == lane {
+            if n == lane && pets {
                 self.paint_drone(c, s);
             }
-            if n == cat && self.cat.away {
+            if n == cat && pets && self.cat.away {
                 self.paint_space_cat(c);
             }
             if let Some(w) = w {
                 self.paint_crew(c, w);
             }
         }
-        for w in &order {
+        for w in order {
             for f in w.floats.iter().filter(|f| f.seated) {
-                let key = number(("bench", f.key(), bits(self.still(f)), day.to_bits()));
+                let key = number(("bench", f.key(), bits(self.still(f)), s.0.to_bits()));
                 c.same(format_args!("{key}"), |c| self.at_bench(c, s, f));
             }
         }
-        for (t, (x, y)) in self.workers.iter().filter_map(|w| w.party) {
+        for (t, (x, y)) in order.iter().filter_map(|w| w.party) {
             // Without weight it goes to all sides, and it does not fall.
             let (open, a) = (1.0 - (-2.6 * t).exp(), 1.0 - (t / PARTY).powi(3));
             for n in 0..18 {
@@ -796,7 +834,6 @@ impl Office {
                 p.fill(Shape::rect(-0.6, -0.8, 1.2, 1.6), alpha(CONFETTI[n % CONFETTI.len()], a));
             }
         }
-        self.paint_notes(c, unix);
     }
 
     /// The parts of the station that move by themselves. `t` counts seconds.

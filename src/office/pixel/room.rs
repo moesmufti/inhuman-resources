@@ -3,13 +3,14 @@
 use std::f64::consts::TAU;
 
 use super::draw::{Canvas, Sprite};
-use super::{battery, board, props, screen};
+use super::{battery, board, props, screen, shelf};
 use crate::board::figures;
 use crate::draw::{INK, Rgb, WHITE, hash, mix};
 use crate::feed::{Act, Limit};
 use crate::office::{CORRIDOR, Half, Plan, Rest, Spot};
 use crate::room::Sun;
 use crate::season::{self, Season};
+use crate::shelf::Net;
 use crate::tokens::Tokens;
 
 pub struct Art {
@@ -59,7 +60,7 @@ pub fn paint(
     used: &[Spot],
     parcel: Option<&Sprite>,
     limits: &[(Limit, Rgb)],
-    tokens: Option<&Tokens>,
+    (tokens, net): (Option<&Tokens>, &Net),
 ) -> Canvas {
     let mut c = Canvas::new(p.w, p.h);
     let (light, floor) = (sun.light(), p.floor());
@@ -166,6 +167,9 @@ pub fn paint(
     }
     if let (Some(at), Some(tokens)) = (p.board, tokens) {
         board::paint(&mut c, at, &figures(tokens));
+    }
+    if let Some(s) = &p.shelf {
+        shelf::paint(&mut c, s, net, light);
     }
 
     // Night falls in the room too. Who is there has a lamp.
