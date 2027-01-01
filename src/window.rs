@@ -2,28 +2,35 @@
 //! server scales it up.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSColor, NSCursor,
-    NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSScreen, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility,
-    NSWorkspace, NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
+    NSAnimatablePropertyContainer, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSBackingStoreType, NSButton, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSImage,
+    NSImageSymbolConfiguration, NSImageSymbolScale, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypePNG, NSScreen,
+    NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState, NSWindowStyleMask,
+    NSWindowTitleVisibility, NSWorkspace, NSWorkspaceScreensDidSleepNotification,
+    NSWorkspaceScreensDidWakeNotification,
 };
 use objc2_foundation::{
-    NSActivityOptions, NSContainsRect, NSDistributedNotificationCenter, NSNotification, NSObjectProtocol, NSPoint,
-    NSPointInRect, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
-    NSUserDefaults,
+    NSActivityOptions, NSArray, NSContainsRect, NSData, NSDistributedNotificationCenter, NSNotification,
+    NSObjectProtocol, NSPoint, NSPointInRect, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString,
+    NSTimer, NSURL, NSUserDefaults,
 };
 use objc2_quartz_core::{CALayer, CATransaction, kCAFilterLinear, kCAFilterNearest};
 
-use crate::draw::Canvas;
+use crate::draw::{Canvas, Rgb, WHITE};
 use crate::feed::Snapshot;
 use crate::lock;
-use crate::office::{Office, STEPS_PER_SECOND, Style};
+use crate::office::{Office, SMALL_STEPS, STEPS_PER_SECOND, Style};
 use crate::pages::Pages;
+use crate::share::{Film, Shot};
 use crate::unix_now;
 
 /// Gives the newest state, when there is one.
@@ -48,10 +55,101 @@ pub struct Stage {
     locked: Option<Locked>,
     /// The mouse is a hand: a click opens a thread.
     hand: bool,
+    /// The buttons in the corner: one for a picture, one for a film. They are not a part of the picture.
+    buttons: Vec<Button>,
+    camera: Option<Camera>,
+    /// Which button did its work, if it went well, and when.
+    did: Option<(usize, bool, Instant)>,
     /// Is the display on?
     awake: bool,
     /// Set as long as this program keeps the displays on.
     keeps_on: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+}
+
+struct Button {
+    view: Retained<Shutter>,
+    /// The sign on it with its colour, and how much of it you see.
+    looks: ((&'static str, Rgb), f64),
+}
+
+/// For each button: its sign, and what it does.
+const BUTTONS: [(&str, &str); 2] = [("camera", "Copy a picture"), ("film", "Copy a film of 4 seconds")];
+const FILM: usize = 1;
+/// Seconds of a film, and from one picture to the next. A bit less than the time of `SMALL_STEPS`: a timer is
+/// not exact.
+const FILM_LASTS: f32 = 4.0;
+const FILM_STEP: f32 = 0.09;
+/// The side of a button, and its place from the corner, in points.
+const SIDE: f64 = 26.0;
+const EDGE: f64 = 7.0;
+/// How long a button says that it is ready.
+const SAYS: f32 = 1.6;
+
+/// Somebody clicked on a button. Another thread makes the file, so that the office goes on.
+struct Camera {
+    button: usize,
+    start: Instant,
+    /// The time of the next picture, in seconds.
+    next: f32,
+    /// The size of the window in pixels, and its style: the film stops when these change.
+    of: ((i32, i32), Style),
+    /// Takes the pictures with their times, and at the end only a time. Gone after that.
+    film: Option<mpsc::Sender<(Option<Shot>, f32)>>,
+    work: JoinHandle<std::io::Result<Ready>>,
+}
+
+/// What goes to the clipboard. Programs take a picture as it is, but a film only as a file.
+enum Ready {
+    Picture(Vec<u8>),
+    Film(PathBuf),
+}
+
+impl Camera {
+    fn new(button: usize, of: ((i32, i32), Style)) -> Self {
+        let (film, shots) = mpsc::channel::<(Option<Shot>, f32)>();
+        let work = std::thread::spawn(move || {
+            let (mut film, mut end) = (Film::default(), 0.0);
+            for (shot, at) in shots {
+                match shot {
+                    Some(shot) if button != FILM => return shot.png(of.0).map(Ready::Picture),
+                    Some(shot) => film.add(&shot, of.0, at),
+                    None => end = at,
+                }
+            }
+            // Always the same file: there is never more than one.
+            let file = std::env::temp_dir().join("Inhuman Resources.gif");
+            std::fs::write(&file, film.gif(end)).map(|()| Ready::Film(file))
+        });
+        Self { button, start: Instant::now(), next: 0.0, of, film: Some(film), work }
+    }
+
+    /// The office shows a picture: take it when it is time for one.
+    fn look(&mut self, office: &Office, canvas: &Canvas, size: (i32, i32)) {
+        let (at, plan) = (self.start.elapsed().as_secs_f32(), office.plan());
+        let Some(film) = &self.film else { return };
+        let same = self.of == (size, plan.style);
+        if same && (self.next..FILM_LASTS).contains(&at) {
+            _ = film.send((Some(Shot::of(canvas, plan)), at));
+            self.next = at + FILM_STEP;
+        }
+        if !same || self.button != FILM || at >= FILM_LASTS {
+            _ = film.send((None, at));
+            self.film = None;
+        }
+    }
+}
+
+/// Put it on the clipboard. Says if that went well.
+fn copy(what: &Ready) -> bool {
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    match what {
+        Ready::Picture(png) => board.setData_forType(Some(&NSData::with_bytes(png)), unsafe { NSPasteboardTypePNG }),
+        Ready::Film(file) => {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));
+            board.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)]))
+        }
+    }
 }
 
 /// The office on the lock screen: it moves to a window of its own, and back.
@@ -85,6 +183,20 @@ impl Locked {
         self.cover.setAlphaValue(if asks && lock::idle() < COVER_AFTER { 0.0 } else { 1.0 });
     }
 }
+
+define_class!(
+    /// A button that also works when a different program has the focus.
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    struct Shutter;
+
+    impl Shutter {
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _: Option<&NSEvent>) -> bool {
+            true
+        }
+    }
+);
 
 define_class!(
     #[unsafe(super(NSView))]
@@ -135,6 +247,9 @@ define_class!(
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             let Some(window) = self.window().filter(|_| event.clickCount() == 1) else { return };
+            if self.on_buttons(event.locationInWindow()) {
+                return; // A bit beside one of them.
+            }
             let Ok(mut stage) = self.ivars().try_borrow_mut() else { return };
             stage.office.mouse = Some(self.pixel(&window, event.locationInWindow()));
             let link = stage.office.link();
@@ -142,6 +257,20 @@ define_class!(
             if let Some(url) = link.and_then(|l| NSURL::URLWithString(&NSString::from_str(&l))) {
                 NSWorkspace::sharedWorkspace().openURL(&url);
             }
+        }
+
+        #[unsafe(method(shoot:))]
+        fn shoot(&self, button: &NSButton) {
+            {
+                let Ok(mut stage) = self.ivars().try_borrow_mut() else { return };
+                if stage.camera.is_some() || stage.locked.is_some() {
+                    return;
+                }
+                let Some(size) = self.window().map(|w| self.pixels(&w)) else { return };
+                let style = stage.office.plan().style;
+                (stage.camera, stage.did) = (Some(Camera::new(button.tag() as usize, (size, style))), None);
+            }
+            self.frame(0); // The first picture, without a card.
         }
 
         #[unsafe(method(keyDown:))]
@@ -215,7 +344,27 @@ define_class!(
 impl OfficeView {
     fn new(mtm: MainThreadMarker, frame: NSRect, stage: Stage) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(RefCell::new(stage));
-        unsafe { msg_send![super(this), initWithFrame: frame] }
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        // One above the other at the left: nobody sits there.
+        for (n, (_, what)) in BUTTONS.iter().enumerate() {
+            let up = EDGE + (BUTTONS.len() - 1 - n) as f64 * SIDE;
+            let place = NSRect::new(NSPoint::new(EDGE, up), NSSize::new(SIDE, SIDE));
+            let view = Shutter::alloc(mtm).set_ivars(());
+            let view: Retained<Shutter> = unsafe { msg_send![super(view), initWithFrame: place] };
+            view.setBordered(false);
+            view.setTitle(&NSString::new());
+            view.setToolTip(Some(&NSString::from_str(what)));
+            view.setRefusesFirstResponder(true); // The keys are for the office.
+            view.setTag(n as isize);
+            view.setAlphaValue(0.0);
+            unsafe {
+                view.setTarget(Some(&this));
+                view.setAction(Some(sel!(shoot:)));
+            }
+            this.addSubview(&view);
+            this.ivars().borrow_mut().buttons.push(Button { view, looks: (("", 0), 0.0) });
+        }
+        this
     }
 
     fn next_style(&self) {
@@ -242,8 +391,7 @@ impl OfficeView {
             stage.layer.setMagnificationFilter(filter);
         }
         if let Some(window) = self.window() {
-            let [r, g, b] = [16, 8, 0].map(|s| (style.wall() >> s & 255) as f64 / 255.0);
-            window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)));
+            window.setBackgroundColor(Some(&colour(style.wall())));
         }
         self.show_again();
     }
@@ -308,7 +456,7 @@ impl OfficeView {
         let visible = match stage.locked {
             Some(_) => stage.awake,
             None => window.occlusionState().contains(NSWindowOcclusionState::Visible),
-        };
+        } || stage.camera.is_some(); // A film goes on to its end.
         // On the lock screen the office is all that there is to see, so the displays stay on while
         // somebody works. In the window macOS decides: this must not stop the lock of an idle Mac.
         let keep = visible && stage.locked.is_some() && stage.office.somebody_works();
@@ -323,7 +471,8 @@ impl OfficeView {
                 }
             }
         }
-        let pace = visible.then(|| stage.office.pace());
+        let most = if stage.camera.is_some() { SMALL_STEPS } else { u64::MAX };
+        let pace = visible.then(|| stage.office.pace().min(most));
         if stage.timer.as_ref().map(|t| t.1) == pace {
             return;
         }
@@ -362,10 +511,11 @@ impl OfficeView {
                 office.update(n);
             }
             let (size, scale) = (self.bounds().size, window.backingScaleFactor());
-            office.resize((size.width * scale) as i32, (size.height * scale) as i32);
+            let pixels = self.pixels(&window);
+            office.resize(pixels.0, pixels.1);
             let now = unix_now();
             (0..steps).for_each(|_| office.tick(now));
-            self.look_at_mouse(&mut stage, &window);
+            let over = self.look_at_mouse(&mut stage, &window);
             let Stage { office, canvas, hand, .. } = &mut *stage;
             // The window takes the arrow back by itself at its edges, so say it again each time.
             let link = office.link().is_some();
@@ -378,13 +528,23 @@ impl OfficeView {
             if office.paint(canvas, unix_now()) || stage.again || stage.placed != (size, scale) {
                 self.show(&mut stage, (size, scale));
             }
+            let Stage { office, canvas, camera, .. } = &mut *stage;
+            if let Some(camera) = camera {
+                camera.look(office, canvas, pixels);
+            }
+            if let Some(camera) = camera.take_if(|c| c.work.is_finished()) {
+                let ready = camera.work.join().is_ok_and(|made| made.is_ok_and(|what| copy(&what)));
+                stage.did = Some((camera.button, ready, Instant::now()));
+            }
+            self.dress_buttons(&mut stage, over);
         }
         self.set_pace();
     }
 
     /// Tell the office where the mouse is: only when no other window is in front of it there, and never
-    /// on the lock screen, which shows no titles.
-    fn look_at_mouse(&self, stage: &mut Stage, window: &NSWindow) {
+    /// on the lock screen, which shows no titles. Also not for the camera: a title is not for everybody.
+    /// Says if the mouse is in the window, and if it is on the buttons.
+    fn look_at_mouse(&self, stage: &mut Stage, window: &NSWindow) -> Option<bool> {
         let at = window.mouseLocationOutsideOfEventStream();
         let on_top = || {
             NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(NSEvent::mouseLocation(), 0, self.mtm())
@@ -392,7 +552,58 @@ impl OfficeView {
         };
         let inside =
             stage.locked.is_none() && NSPointInRect(self.convertPoint_fromView(at, None), self.bounds()) && on_top();
-        stage.office.mouse = inside.then(|| self.pixel(window, at));
+        let over = inside.then(|| self.on_buttons(at));
+        stage.office.mouse = (over == Some(false) && stage.camera.is_none()).then(|| self.pixel(window, at));
+        over
+    }
+
+    fn on_buttons(&self, at: NSPoint) -> bool {
+        let at = self.convertPoint_fromView(at, None);
+        let all = NSSize::new(EDGE + SIDE, EDGE + SIDE * BUTTONS.len() as f64);
+        NSPointInRect(at, NSRect::new(NSPoint::ZERO, all))
+    }
+
+    /// The buttons are there when the mouse is in the window, and clear when it is on them. They say what the
+    /// camera does.
+    fn dress_buttons(&self, stage: &mut Stage, over: Option<bool>) {
+        let Stage { buttons, camera, did, locked, .. } = stage;
+        did.take_if(|d| d.2.elapsed().as_secs_f32() > SAYS);
+        for (n, button) in buttons.iter_mut().enumerate() {
+            let busy = camera.as_ref().is_some_and(|c| c.button == n);
+            let red = 0xE59A8C;
+            let (sign, tint) = match did.as_ref().filter(|d| d.0 == n) {
+                Some((_, true, _)) => ("checkmark", 0xC9E3D0),
+                Some(_) => ("xmark", red),
+                None if busy && n == FILM => ("record.circle", red),
+                None => (BUTTONS[n].0, WHITE),
+            };
+            let seen = match over {
+                _ if locked.is_some() => 0.0,
+                _ if busy || sign == "checkmark" || sign == "xmark" => 0.9,
+                Some(true) => 0.8,
+                Some(false) => 0.4,
+                None => 0.0,
+            };
+            let view = &button.view;
+            if button.looks.0 != (sign, tint) {
+                let size = NSImageSymbolConfiguration::configurationWithScale(NSImageSymbolScale::Medium);
+                let what = NSString::from_str(BUTTONS[n].1);
+                let image =
+                    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(sign), Some(&what));
+                view.setImage(image.and_then(|i| i.imageWithSymbolConfiguration(&size)).as_deref());
+                view.setContentTintColor(Some(&colour(tint)));
+            }
+            if button.looks.1 != seen {
+                view.animator().setAlphaValue(seen);
+            }
+            button.looks = ((sign, tint), seen);
+        }
+    }
+
+    /// The size of the office in pixels of the screen.
+    fn pixels(&self, window: &NSWindow) -> (i32, i32) {
+        let (size, scale) = (self.bounds().size, window.backingScaleFactor());
+        ((size.width * scale) as i32, (size.height * scale) as i32)
     }
 
     /// The pixel of the screen at a point of the window.
@@ -415,6 +626,11 @@ impl OfficeView {
         CATransaction::commit();
         (stage.again, stage.placed) = (false, (size, scale));
     }
+}
+
+fn colour(rgb: Rgb) -> Retained<NSColor> {
+    let [r, g, b] = [16, 8, 0].map(|s| (rgb >> s & 255) as f64 / 255.0);
+    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
 }
 
 /// macOS keeps this with the place of the window: the name of the style.
@@ -495,6 +711,7 @@ pub fn run(news: News, seen: Seen, style: Option<Style>) {
     office.set_style(style);
     let layer = CALayer::new();
     layer.setOpaque(true);
+    layer.setZPosition(-1.0); // Behind the buttons.
     let view = OfficeView::new(
         mtm,
         frame,
@@ -510,6 +727,9 @@ pub fn run(news: News, seen: Seen, style: Option<Style>) {
             layer: layer.clone(),
             locked: None,
             hand: false,
+            buttons: vec![],
+            camera: None,
+            did: None,
             awake: true,
             keeps_on: None,
         },

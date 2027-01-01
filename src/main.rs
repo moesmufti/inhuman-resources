@@ -18,6 +18,7 @@ mod props;
 mod room;
 mod screen;
 mod season;
+mod share;
 mod tokens;
 mod update;
 #[cfg(target_os = "macos")]
@@ -167,29 +168,8 @@ fn picture(file: &str, demo: bool, style: Style, (w, h): (i32, i32), mouse: Opti
         office.tick(now);
     }
     office.paint(&mut canvas, now);
-    // As macOS does it in the window: it scales a picture that has fewer pixels. Large pixels stay sharp.
-    let (scale, (wide, high)) = (canvas.fine / office.plan().zoom, canvas.size());
-    let at = |v: i32, most: i32| {
-        let v = ((v as f32 + 0.5) * scale - 0.5).max(0.0);
-        let v = if style == Style::Pixel { (v + 0.5).floor() } else { v };
-        ((v as i32).min(most - 1), (v as i32 + 1).min(most - 1), v.fract())
-    };
-    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            let ((left, right, a), (top, end, b)) = (at(x, wide), at(y, high));
-            let px = |x: i32, y: i32| canvas.px[(y * wide + x) as usize];
-            let p =
-                draw::mix(draw::mix(px(left, top), px(right, top), a), draw::mix(px(left, end), px(right, end), a), b);
-            rgb.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
-        }
-    }
-    let write = |out| {
-        let mut png = png::Encoder::new(out, w as u32, h as u32);
-        png.set_color(png::ColorType::Rgb);
-        png.write_header().and_then(|mut p| p.write_image_data(&rgb)).map_err(std::io::Error::other)
-    };
-    if let Err(e) = std::fs::File::create(file).and_then(write) {
+    let png = share::Shot::of(&canvas, office.plan()).png((w, h));
+    if let Err(e) = png.and_then(|png| std::fs::write(file, png)) {
         eprintln!("Cannot write {file}: {e}");
         std::process::exit(1);
     }

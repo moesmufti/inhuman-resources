@@ -238,6 +238,16 @@ plant in the lounge.
 
 <img src="assets/readme/station-night.png" width="800" alt="The station at night, with towns on the dark side of the Earth">
 
+## Show it to somebody
+
+Move the mouse into the window, and two small buttons come up in the corner at the bottom left:
+
+- **The camera** copies a picture of the office.
+- **The film** copies a GIF of the next 4 seconds. The button is red while it looks.
+
+A check mark says that it is on the clipboard: paste it where you want. The card under the mouse and the
+buttons are never in it, so it shows no titles of your threads. The whiteboard and the batteries are in it.
+
 ## On the lock screen
 
 Lock the Mac, and the office comes in front of the lock screen, on the display that has its window.
@@ -258,7 +268,7 @@ So you see from the sofa if somebody needs you.
   `~/.t3/userdata/statev2.sqlite`, read-only: at most once per second when T3 Code wrote
   something, and each 30 seconds when it did not. It closes the file after each read. As each
   reader of such a file, SQLite marks its place in the `-shm` file next to it; nothing else is
-  written. From `settings.json` it takes the names and colours of the accounts.
+  written there. From `settings.json` it takes the names and colours of the accounts.
 - The threads of a linked machine are not in that file. But the T3 Code app keeps a copy of their
   list for its own start, in `~/Library/Application Support/t3code-v2/IndexedDB`. The office reads
   that copy as plain files. It does not connect to the machine, and it takes the same things:
@@ -271,8 +281,10 @@ So you see from the sofa if somebody needs you.
   built it from. It does not fetch.
 - It takes titles, states and kinds of activity. It does not use the text of prompts, commands,
   files or answers.
+- The two buttons for a picture and a film write to the clipboard, and only when you click. Most programs take a
+  GIF only as a file, so the last film is also in the temporary folder of macOS, as `Inhuman Resources.gif`.
 - It is light: about 30 MB of memory in the pixel style and 60 MB in the other two (more in a large
-  window, and for a moment when it reads a large token count), and about 2% of one processor core while
+  window, and for a moment when it reads a large token count or makes a film), and about 2% of one processor core while
   agents work. It paints only what changed: 30 times per second when somebody walks or plays, or a balloon comes
   or goes, at most 10 times per second when people only sit and work, and never when nobody can see the
   window.
@@ -327,6 +339,7 @@ the rules of the house, for people and for agents.
 | `src/office/pixel/` | The pixel style: only how it looks |
 | `src/office/station.rs`, `src/office/station/` | The space station: how it looks, and the places outside |
 | `src/window.rs` | The macOS window |
+| `src/share.rs` | The files of a picture and a film |
 | `src/lock.rs` | In front of the lock screen |
 | `src/season.rs` | The seasons and the feasts |
 | `src/demo.rs` | Made-up agents |
