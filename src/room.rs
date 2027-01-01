@@ -332,11 +332,20 @@ static FLAKES: LazyLock<[u64; 70]> = LazyLock::new(|| std::array::from_fn(|n| ha
 /// `cuckoo`: a routine just started.
 pub fn alive(c: &mut Canvas, p: &Plan, season: Season, plays: &[Spot], (local, t): (i64, f64), cuckoo: bool) {
     let (end, glass, inside) = (p.floor() as f32 - LOW, panes(p), indoors(p, season));
-    // Outside: not in front of a frame, or of a thing in the room.
+    let wires: Vec<_> = bays(p).filter(|_| season.lights() || season.hangs()).collect();
+    // Outside: not in front of a frame, of the wire of a feast, or of a thing in the room.
     let outside = |x: f32, y: f32| {
         let clear = |(a, b): &(f32, f32)| *a < x && x < *b - 2.0 && (1.6..BAY - 1.6).contains(&((x - a) % BAY));
         let free = |(l, t, r, b): &(f32, f32, f32, f32)| x < *l || *r < x || y < *t || *b < y;
-        WIN_TOP + 1.6 < y && y < end - 1.4 && glass.iter().any(clear) && inside.iter().all(free)
+        let off_wire = |(a, wide): &(f32, f32)| {
+            let t = (x - a) / wide;
+            !(0.0..=1.0).contains(&t) || !(-0.7..2.3).contains(&(y - sag(*wide, t)))
+        };
+        WIN_TOP + 1.6 < y
+            && y < end - 1.4
+            && glass.iter().any(clear)
+            && inside.iter().all(free)
+            && wires.iter().all(off_wire)
     };
     let falls = season.falls();
     let count = if season.snows() { 70 } else { 14 };
@@ -420,16 +429,21 @@ fn on_sill(p: &Plan) -> impl Iterator<Item = (f32, f32, f32, u64)> {
     })
 }
 
-/// Boxes around all that hangs or stands in the room in front of the glass: left, top, right and end.
+/// Boxes around all that is in front of the glass, with the bar across it: left, top, right and end.
 fn indoors(p: &Plan, season: Season) -> Vec<(f32, f32, f32, f32)> {
     let end = p.floor() as f32 - LOW;
     let mut all: Vec<_> = on_sill(p).map(|(x, half, high, _)| (x - half, end - high, x + half, end)).collect();
+    all.extend(panes(p).map(|(from, to)| (from, WIN_TOP + 12.4, to, WIN_TOP + 14.5)));
     for i in (0..p.regular).filter(|i| p.faces(*i) != 3) {
         let (x, y) = p.desk(i);
         let (x, y) = (x as f32, y as f32 - 57.0);
         if first(p, y + 57.0) {
             let half = if p.faces(i) == 2 { 22.0 } else { 8.6 };
             all.extend([(x - half, y - 9.0, x + half, y + 2.4), (x - 1.0, 0.0, x + 1.0, y)]);
+            if p.faces(i) == 2 {
+                // Where its two cords come together.
+                all.push((x - 8.6, y - 15.6, x + 8.6, y - 9.0));
+            }
         }
     }
     if season.hangs() {

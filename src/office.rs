@@ -3217,6 +3217,39 @@ mod tests {
     }
 
     #[test]
+    fn fireworks_stay_behind_the_windows() {
+        let night = season::day("2027-01-01").unwrap() * 86400 + 23 * 3600;
+        let night = night - (crate::local(night) - night);
+        for style in [Style::Studio, Style::Station] {
+            let mut o = office(style);
+            o.resize(1600, 900);
+            let crew = (0..12).map(|i| intern(&i.to_string(), None, None)).collect();
+            o.update(news(vec![person("boss", WORK, crew)]));
+            run(&mut o, 20.0);
+            // The bar across the windows, or the frame of the tunnel to the module: left, top, right and end.
+            let (left, top, right, end) = if style == Style::Studio {
+                (CORRIDOR as f32 + 10.0, 20.1, o.plan.w as f32, 20.8)
+            } else {
+                let t = &o.plan.tables[0];
+                (t.x as f32 - 53.6, t.y as f32 - 52.0, t.x as f32 - 50.4, t.y as f32 - 36.0)
+            };
+            let (mut c, mut sparks) = (Canvas::new(1, 1), false);
+            for second in 0..200 {
+                o.steps += STEPS_PER_SECOND as u64;
+                o.paint(&mut c, night + second);
+                let (fine, wide) = (o.plan.fine, c.size().0 as usize);
+                let whole = |v: f32| (v * fine).round() as usize;
+                for y in whole(top)..whole(end) {
+                    let row = y * wide + whole(left)..y * wide + whole(right).min(wide);
+                    assert!(c.px[row.clone()] == o.room.px[row], "{style:?}: in front of it at second {second}");
+                }
+                sparks |= c.px != o.room.px;
+            }
+            assert!(sparks);
+        }
+    }
+
+    #[test]
     fn who_is_read_goes_to_play() {
         each(|style| {
             let mut o = office(style);

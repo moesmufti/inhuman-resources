@@ -217,6 +217,10 @@ pub fn before_glass(p: &Plan, floor: f32, calls: &[Spot]) -> Vec<(i32, i32, i32,
         let (x, called) = (p.desk(i).0 as f32, calls.contains(&Spot::Desk(i)));
         if called {
             all.extend(collar(airlock(p, i).0, floor));
+            if p.faces(i) < 2 {
+                // The top of the sign with the question.
+                all.push((airlock(p, i).0 + 29.0, floor - 38.0, 22.0, 4.0));
+            }
         }
         match p.faces(i) {
             1 if !called => all.push((x - 14.0, floor - 48.0, 28.0, 14.0)),
@@ -237,6 +241,11 @@ pub fn before_glass(p: &Plan, floor: f32, calls: &[Spot]) -> Vec<(i32, i32, i32,
     for t in p.tables.iter().filter(|t| (t.y as f32 - floor).abs() < 9.0) {
         let (from, to) = hull(t);
         all.push((from, top, to - from, low - top));
+        if from - 9.0 > SHAFT {
+            // The short tunnel that docks it, and the frame around its end: see `things::module`.
+            let y = t.y as f32;
+            all.extend([(from - 9.0, y - 54.0, 5.0, low - y + 54.0), (from - 6.0, y - 50.0, 6.0, low - y + 50.0)]);
+        }
     }
     boxes(all)
 }
